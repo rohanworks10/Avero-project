@@ -15,11 +15,6 @@ type FieldErrors = {
   confirmPassword?: string;
 };
 
-const destinations: Record<UserRole, string> = {
-  traveller: "/onboarding/trip-setup",
-  business: "/business/register",
-};
-
 function validateFields(
   name: string,
   email: string,
@@ -84,11 +79,17 @@ function SignupForm({ defaultRole }: { defaultRole: UserRole }) {
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
-    signup(name.trim(), email.trim(), role);
+    if (email.trim().toLowerCase() === "admin@avero.com") {
+      setErrors({ email: "This email address is reserved." });
+      return;
+    }
+
+    // New signups start with hasChosenRole: false and get redirected to /choose-role
+    signup(name.trim(), email.trim(), "traveller");
     console.log("[avero] signup: resetting wizard & current trip");
     resetWizard();
     clearCurrentTrip();
-    router.push(destinations[role]);
+    router.push("/choose-role");
   }
 
   function updateName(value: string) {

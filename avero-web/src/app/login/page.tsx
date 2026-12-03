@@ -14,7 +14,8 @@ type FieldErrors = {
 
 const destinations: Record<UserRole, string> = {
   traveller: "/onboarding/trip-setup",
-  business: "/business/register",
+  business: "/business",
+  admin: "/admin",
 };
 
 function validateFields(email: string, password: string): FieldErrors {
@@ -52,11 +53,27 @@ export default function LoginPage() {
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
-    login(email.trim(), role);
+    const normalizedEmail = email.trim().toLowerCase();
+    const isAdmin = normalizedEmail === "admin@avero.com";
+
+    if (isAdmin && password !== "Admin@123") {
+      setErrors({ password: "Invalid password for admin account." });
+      return;
+    }
+
+    const effectiveRole: UserRole = isAdmin ? "admin" : role;
+
+    const loggedInUser = login(email.trim(), effectiveRole);
     console.log("[avero] login: calling resetWizard + clearCurrentTrip");
     resetWizard();
     clearCurrentTrip();
-    router.push(destinations[role]);
+
+    if (!loggedInUser.hasChosenRole && loggedInUser.role !== "admin") {
+      router.push("/choose-role");
+      return;
+    }
+
+    router.push(destinations[loggedInUser.role]);
   }
 
   function updateEmail(value: string) {

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Playfair_Display, Poppins } from "next/font/google";
 import { AuthProvider } from "@/providers/AuthProvider";
+import { BusinessProvider } from "@/providers/BusinessProvider";
 import { WizardProvider } from "@/providers/WizardProvider";
 import "./globals.css";
 
@@ -31,7 +32,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <body className="min-h-full flex flex-col">
         <AuthProvider>
-          <WizardProvider>{children}</WizardProvider>
+          <BusinessProvider>
+            <WizardProvider>{children}</WizardProvider>
+          </BusinessProvider>
         </AuthProvider>
       </body>
     </html>
