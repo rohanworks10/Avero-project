@@ -30,8 +30,10 @@ export type VerificationOutcome = {
   verificationSources: string[];
 };
 
+const CLIENT_VERIFY_TIMEOUT_MS = 35_000;
+
 /**
- * Calls `/api/verify-business` with a 12s client safeguard, computes the trust score,
+ * Calls `/api/verify-business` with a 35s client safeguard, computes the trust score,
  * and returns the verification outcome following the auto-verify / pending rules.
  */
 export async function runBusinessVerificationCheck(
@@ -51,7 +53,10 @@ export async function runBusinessVerificationCheck(
   let verificationNote: string | undefined = "Automatic check unavailable";
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 12_000);
+  const timeoutId = setTimeout(
+    () => controller.abort(),
+    CLIENT_VERIFY_TIMEOUT_MS
+  );
 
   try {
     const res = await fetch("/api/verify-business", {

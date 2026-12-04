@@ -30,8 +30,17 @@ type AuthContextValue = {
 
 const STORAGE_KEY = "avero-user";
 const USERS_REGISTRY_KEY = "avero_users_registry";
+const BUSINESS_DRAFT_STORAGE_KEY = "avero_business_draft";
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+function clearBusinessDraft() {
+  try {
+    sessionStorage.removeItem(BUSINESS_DRAFT_STORAGE_KEY);
+  } catch {
+    // Session storage can be unavailable in private mode or during SSR.
+  }
+}
 
 function isUser(value: unknown): value is User {
   if (!value || typeof value !== "object") return false;
@@ -114,6 +123,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback((email: string, role: UserRole = "traveller"): User => {
+    clearBusinessDraft();
     const normalizedEmail = email.trim().toLowerCase();
     const isAdmin = normalizedEmail === "admin@avero.com";
     if (isAdmin) {
@@ -156,6 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signup = useCallback((name: string, email: string, role: UserRole = "traveller"): User => {
+    clearBusinessDraft();
     // Normal signup must never be able to create an admin
     const effectiveRole: UserRole = role === "admin" ? "traveller" : role;
     const next: User = {
@@ -199,6 +210,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     console.log("[avero] logout called — clearing user, wizard and current trip");
+    clearBusinessDraft();
     setUser(null);
     writeStoredUser(null);
     // Clear wizard and current-trip data so the next login starts with a blank wizard.

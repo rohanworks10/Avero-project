@@ -425,8 +425,11 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
     (email: string) => {
       if (!email) return undefined;
       const normalized = email.trim().toLowerCase();
+      if (!normalized) return undefined;
       return businesses.find(
-        (b) => b.ownerEmail.trim().toLowerCase() === normalized
+        (b) =>
+          typeof b.ownerEmail === "string" &&
+          b.ownerEmail.trim().toLowerCase() === normalized
       );
     },
     [businesses]

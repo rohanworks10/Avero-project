@@ -1,6 +1,13 @@
 "use client";
 
-import { Suspense, useEffect, useId, useState, type ChangeEvent } from "react";
+import {
+  Suspense,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/providers/AuthProvider";
@@ -14,6 +21,7 @@ import {
   isValidFssai,
   isValidPhone,
 } from "@/lib/validators";
+import { isValidGstFormat } from "@/lib/gst";
 import { runBusinessVerificationCheck } from "@/lib/verifyBusinessClient";
 import { interests } from "@/data/interests";
 
@@ -92,30 +100,11 @@ const DEFAULT_FORM: FormState = {
   confirmed: false,
 };
 
-function readDraft(): FormState | null {
+function clearDraft() {
   try {
-    if (typeof window === "undefined" || typeof sessionStorage === "undefined") {
-      return null;
-    }
-    const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object") {
-      return { ...DEFAULT_FORM, ...parsed };
-    }
-    return null;
+    sessionStorage.removeItem(DRAFT_STORAGE_KEY);
   } catch {
-    return null;
-  }
-}
-
-function writeDraft(data: FormState) {
-  try {
-    if (typeof window !== "undefined" && typeof sessionStorage !== "undefined") {
-      sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(data));
-    }
-  } catch {
-    // Ignore quota issues for session storage draft
+    // Session storage can be unavailable in private mode or during SSR.
   }
 }
 
@@ -138,6 +127,9 @@ function BusinessRegisterContent() {
   const [fileError, setFileError] = useState<string>("");
   const [submitError, setSubmitError] = useState<string>("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const formIdentity = useRef<{ user: typeof user; isEditMode: boolean } | null>(
+    null
+  );
 
   // Form field IDs for accessibility
   const businessNameId = useId();
@@ -175,12 +167,34 @@ function BusinessRegisterContent() {
     }
   }, [user, isLoading, isEditMode, getBusinessByOwner, router]);
 
-  // Load rejected listing data if in edit mode, or load session draft otherwise
+  // Only rejected listings are prefilled; new registrations always start empty.
   useEffect(() => {
-    if (isEditMode && user) {
-      const existing = getBusinessByOwner(user.email);
-      if (existing && existing.status === "rejected") {
-        queueMicrotask(() => {
+    if (isLoading) return;
+    if (!user || user.role !== "business") {
+      formIdentity.current = null;
+      return;
+    }
+
+    if (
+      formIdentity.current?.user === user &&
+      formIdentity.current.isEditMode === isEditMode
+    ) {
+      return;
+    }
+
+    const nextIdentity = { user, isEditMode };
+    formIdentity.current = nextIdentity;
+    queueMicrotask(() => {
+      if (formIdentity.current !== nextIdentity) return;
+      setCurrentStep(1);
+      setErrors({});
+      setFileError("");
+      setSubmitError("");
+      setIsSubmitting(false);
+
+      if (isEditMode) {
+        const existing = getBusinessByOwner(user.email);
+        if (existing && existing.status === "rejected") {
           setForm({
             name: existing.name,
             ownerName: existing.ownerName,
@@ -199,27 +213,18 @@ function BusinessRegisterContent() {
             socialLink: existing.websiteLink || existing.socialLink || "",
             confirmed: false,
           });
-        });
-        return;
+        } else {
+          setForm(DEFAULT_FORM);
+        }
+      } else {
+        setForm(DEFAULT_FORM);
       }
-    }
+    });
+  }, [isEditMode, user, isLoading, getBusinessByOwner]);
 
-    const draft = readDraft();
-    if (draft) {
-      queueMicrotask(() => {
-        setForm(draft);
-      });
-    }
-  }, [isEditMode, user, getBusinessByOwner]);
-
-  // Save draft whenever form changes (only in new registration mode)
   function updateForm<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((prev) => {
-      const next = { ...prev, [key]: value };
-      if (!isEditMode) {
-        writeDraft(next);
-      }
-      return next;
+      return { ...prev, [key]: value };
     });
     if (errors[key]) {
       setErrors((prev) => {
@@ -235,15 +240,11 @@ function BusinessRegisterContent() {
     const allowed = CATEGORY_REQUIREMENTS[cat].requiredLicense;
     const defaultLicense = allowed[0] || "";
     setForm((prev) => {
-      const next: FormState = {
+      return {
         ...prev,
         category: cat,
         licenseType: defaultLicense,
       };
-      if (!isEditMode) {
-        writeDraft(next);
-      }
-      return next;
     });
     if (errors.category) {
       setErrors((prev) => {
@@ -283,15 +284,11 @@ function BusinessRegisterContent() {
     reader.onload = () => {
       const result = reader.result as string;
       setForm((prev) => {
-        const next: FormState = {
+        return {
           ...prev,
           licenseDocName: file.name,
           licenseDocDataUrl: result,
         };
-        if (!isEditMode) {
-          writeDraft(next);
-        }
-        return next;
       });
     };
     reader.onerror = () => {
@@ -303,15 +300,11 @@ function BusinessRegisterContent() {
   function handleRemoveFile() {
     setFileError("");
     setForm((prev) => {
-      const next: FormState = {
+      return {
         ...prev,
         licenseDocName: "",
         licenseDocDataUrl: "",
       };
-      if (!isEditMode) {
-        writeDraft(next);
-      }
-      return next;
     });
   }
 
@@ -347,36 +340,23 @@ function BusinessRegisterContent() {
       if (!form.area.trim()) {
         nextErrors.area = "Please enter the neighborhood or city area.";
       }
-      if (!form.address.trim()) {
-        nextErrors.address = "Please enter the full address.";
-      }
-      if (!form.priceRange) {
-        nextErrors.priceRange = "Please select a price range.";
-      }
       if (form.interestTags.length < 1) {
         nextErrors.interestTags = "Please pick at least 1 interest tag.";
       }
-      if (!form.description.trim()) {
-        nextErrors.description = "Please provide a short description.";
-      } else if (form.description.trim().length > 200) {
+      if (form.description.trim().length > 200) {
         nextErrors.description = "Description cannot exceed 200 characters.";
       }
     } else if (step === 3) {
-      if (!form.licenseType) {
-        nextErrors.licenseType = "Please select or verify the license type.";
-      }
-      if (!form.licenseNumber.trim()) {
-        nextErrors.licenseNumber = "Please enter your license number.";
-      } else if (form.licenseType === "FSSAI") {
+      if (form.licenseNumber.trim() && form.licenseType === "FSSAI") {
         if (!isValidFssai(form.licenseNumber)) {
           nextErrors.licenseNumber = "FSSAI number must be 14 digits";
         }
-      } else if (form.licenseNumber.trim().length < 5) {
+      } else if (form.licenseNumber.trim() && form.licenseNumber.trim().length < 5) {
         nextErrors.licenseNumber = "License number must be at least 5 characters.";
       }
 
-      if (!form.licenseDocDataUrl || !form.licenseDocName) {
-        nextErrors.licenseDoc = "Please upload a license document (PNG, JPG, or PDF).";
+      if (form.gstNumber.trim() && !isValidGstFormat(form.gstNumber)) {
+        nextErrors.gstNumber = "Please enter a valid GST number.";
       }
 
       if (form.socialLink.trim() && !isOptionalHttpUrl(form.socialLink)) {
@@ -480,11 +460,12 @@ function BusinessRegisterContent() {
         resubmitBusiness(existing.id, input);
       } else {
         submitBusiness(input);
-        if (typeof sessionStorage !== "undefined") {
-          sessionStorage.removeItem(DRAFT_STORAGE_KEY);
-        }
       }
 
+      clearDraft();
+      setForm(DEFAULT_FORM);
+      setCurrentStep(1);
+      setIsSubmitting(false);
       router.push("/business");
     } catch {
       setSubmitError("Could not save. Try a smaller document.");
@@ -869,7 +850,10 @@ function BusinessRegisterContent() {
                       htmlFor={addressId}
                       className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
                     >
-                      Full Address *
+                      Full Address{" "}
+                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
+                        (optional)
+                      </span>
                     </label>
                     <div
                       className={`mt-1.5 flex items-start gap-3 rounded-2xl border bg-cream/60 p-3 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
@@ -895,7 +879,10 @@ function BusinessRegisterContent() {
                   {/* Price Range */}
                   <div>
                     <span className="block text-xs font-semibold uppercase tracking-wider text-teal-navy">
-                      Price Range *
+                      Price Range{" "}
+                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
+                        (optional)
+                      </span>
                     </span>
                     <div className="mt-2 grid grid-cols-3 gap-3">
                       {(
@@ -983,7 +970,10 @@ function BusinessRegisterContent() {
                         htmlFor={descriptionId}
                         className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
                       >
-                        Short Description *
+                        Short Description{" "}
+                        <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
+                          (optional)
+                        </span>
                       </label>
                       <span
                         className={`text-xs ${
@@ -1043,7 +1033,7 @@ function BusinessRegisterContent() {
                     <path d="m9 12 2 2 4-4" />
                   </svg>
                   <p className="text-xs font-medium leading-relaxed">
-                    We check your license before your listing goes live.
+                    These details can help with automatic verification.
                   </p>
                 </div>
 
@@ -1054,7 +1044,10 @@ function BusinessRegisterContent() {
                       htmlFor={licenseTypeId}
                       className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
                     >
-                      License Type *
+                      License Type{" "}
+                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
+                        (optional)
+                      </span>
                     </label>
                     {categoryReq.requiredLicense.length === 1 ? (
                       <div className="mt-1.5 flex h-12 items-center rounded-full border border-border bg-muted/40 px-4 text-sm font-medium text-foreground">
@@ -1087,7 +1080,10 @@ function BusinessRegisterContent() {
                       htmlFor={licenseNumberId}
                       className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
                     >
-                      {form.licenseType} Number *
+                      {form.licenseType} Number{" "}
+                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
+                        (optional)
+                      </span>
                     </label>
                     <div
                       className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
@@ -1120,7 +1116,10 @@ function BusinessRegisterContent() {
                       htmlFor={gstNumberId}
                       className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
                     >
-                      GST Number (Optional)
+                      GST Number{" "}
+                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
+                        (optional)
+                      </span>
                     </label>
                     <div
                       className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
@@ -1149,7 +1148,11 @@ function BusinessRegisterContent() {
                       htmlFor={licenseFileId}
                       className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
                     >
-                      Upload License Document * (PNG, JPG, or PDF, max 1 MB)
+                      Upload License Document{" "}
+                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
+                        (optional)
+                      </span>{" "}
+                      (PNG, JPG, or PDF, max 1 MB)
                     </label>
 
                     {form.licenseDocName ? (
@@ -1203,10 +1206,13 @@ function BusinessRegisterContent() {
                       htmlFor={socialLinkId}
                       className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
                     >
-                      Website or Instagram link (Optional)
+                      Website or Instagram link{" "}
+                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
+                        (optional)
+                      </span>
                     </label>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      Optional: your website, Instagram, Facebook, or Google Maps link
+                      Your website, Instagram, Facebook, or Google Maps link
                     </p>
                     <div
                       className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
@@ -1303,7 +1309,9 @@ function BusinessRegisterContent() {
                       </div>
                       <div>
                         <dt className="text-muted-foreground">Address</dt>
-                        <dd className="font-medium text-foreground">{form.address}</dd>
+                        <dd className="font-medium text-foreground">
+                          {form.address || "Not provided"}
+                        </dd>
                       </div>
                       <div>
                         <dt className="text-muted-foreground">Price Range</dt>
@@ -1326,7 +1334,9 @@ function BusinessRegisterContent() {
                       </div>
                       <div>
                         <dt className="text-muted-foreground">Description</dt>
-                        <dd className="mt-0.5 italic text-foreground">{form.description}</dd>
+                        <dd className="mt-0.5 italic text-foreground">
+                          {form.description || "Not provided"}
+                        </dd>
                       </div>
                     </dl>
                   </div>
@@ -1349,7 +1359,9 @@ function BusinessRegisterContent() {
                       <div>
                         <dt className="text-muted-foreground">License</dt>
                         <dd className="font-medium text-foreground">
-                          {form.licenseType}: {form.licenseNumber}
+                          {form.licenseNumber
+                            ? `${form.licenseType}: ${form.licenseNumber}`
+                            : "Not provided"}
                         </dd>
                       </div>
                       {form.gstNumber && (
@@ -1360,7 +1372,9 @@ function BusinessRegisterContent() {
                       )}
                       <div>
                         <dt className="text-muted-foreground">Attached Document</dt>
-                        <dd className="font-medium text-foreground">{form.licenseDocName}</dd>
+                        <dd className="font-medium text-foreground">
+                          {form.licenseDocName || "Not provided"}
+                        </dd>
                       </div>
                       <div>
                         <dt className="text-muted-foreground">Website / Instagram link</dt>
@@ -1419,7 +1433,12 @@ function BusinessRegisterContent() {
                       >
                         <path d="M21 12a9 9 0 1 1-6.219-8.56" />
                       </svg>
-                      <span>Checking your listing...</span>
+                      <div>
+                        <p>Checking your listing...</p>
+                        <p className="mt-0.5 font-normal text-teal-navy/80">
+                          This can take up to 30 seconds.
+                        </p>
+                      </div>
                     </div>
                   )}
 

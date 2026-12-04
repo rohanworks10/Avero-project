@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 
+export const maxDuration = 35;
+
 type VerifyBusinessRequest = {
   name?: string;
   area?: string;
@@ -22,7 +24,9 @@ type OlostepScrapeResponse = {
   };
 };
 
-const OLOSTEP_TIMEOUT_MS = 10_000;
+const OLOSTEP_ANSWERS_ENDPOINT = "https://api.olostep.com/v1/answers";
+const OLOSTEP_SCRAPES_ENDPOINT = "https://api.olostep.com/v1/scrapes";
+const OLOSTEP_TIMEOUT_MS = 30_000;
 
 function normalizeText(value: string): string {
   return value
@@ -55,8 +59,19 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof Error && err.name === "AbortError") ||
+    (typeof DOMException !== "undefined" &&
+      err instanceof DOMException &&
+      err.name === "AbortError")
+  );
+}
+
 export async function POST(request: Request) {
   const apiKey = process.env.OLOSTEP_API_KEY?.trim();
+  console.log("[verify-business] key set:", Boolean(apiKey));
+
   if (!apiKey) {
     return NextResponse.json({
       ok: false,
@@ -86,30 +101,107 @@ export async function POST(request: Request) {
     );
   }
 
+  const routeStart = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort();
   }, OLOSTEP_TIMEOUT_MS);
 
   try {
-    // 1. Ask Olostep Answers API whether the business exists online
-    const taskPrompt = `Does a ${category || "local"} business called "${name}" in "${area}" exist online? Verify using live web search and return sources.`;
+    const taskPrompt = `Search the web for a ${category || "local"} called "${name}" in "${area}". Does this business exist online? Answer yes or no and include sources.`;
 
-    const answersRes = await fetch("https://api.olostep.com/v1/answers", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        task: taskPrompt,
-        json_format: {
-          exists_online: false,
-          summary: "",
-        },
-      }),
-      signal: controller.signal,
-    });
+    // Run Answers check (and optional Scrapes check if a link was given) in parallel
+    const answersPromise = (async () => {
+      const start = Date.now();
+      console.log("[verify-business] calling endpoint:", OLOSTEP_ANSWERS_ENDPOINT);
+      try {
+        const res = await fetch(OLOSTEP_ANSWERS_ENDPOINT, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            task: taskPrompt,
+            json_format: {
+              exists_online: "",
+              summary: "",
+            },
+          }),
+          signal: controller.signal,
+        });
+        console.log(
+          "[verify-business] endpoint:",
+          OLOSTEP_ANSWERS_ENDPOINT,
+          "status:",
+          res.status,
+          "timeMs:",
+          Date.now() - start
+        );
+        return res;
+      } catch (err) {
+        if (isAbortError(err)) {
+          console.log(
+            "[verify-business] endpoint:",
+            OLOSTEP_ANSWERS_ENDPOINT,
+            "timeout after",
+            Date.now() - start,
+            "ms"
+          );
+        }
+        throw err;
+      }
+    })();
+
+    const scrapePromise =
+      link && isHttpUrl(link)
+        ? (async () => {
+            const start = Date.now();
+            console.log(
+              "[verify-business] calling endpoint:",
+              OLOSTEP_SCRAPES_ENDPOINT
+            );
+            try {
+              const res = await fetch(OLOSTEP_SCRAPES_ENDPOINT, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${apiKey}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  url_to_scrape: link,
+                  formats: ["text", "markdown"],
+                }),
+                signal: controller.signal,
+              });
+              console.log(
+                "[verify-business] endpoint:",
+                OLOSTEP_SCRAPES_ENDPOINT,
+                "status:",
+                res.status,
+                "timeMs:",
+                Date.now() - start
+              );
+              return res;
+            } catch (err) {
+              if (isAbortError(err)) {
+                console.log(
+                  "[verify-business] endpoint:",
+                  OLOSTEP_SCRAPES_ENDPOINT,
+                  "timeout after",
+                  Date.now() - start,
+                  "ms"
+                );
+              }
+              return null;
+            }
+          })()
+        : Promise.resolve(null);
+
+    const [answersRes, scrapeRes] = await Promise.all([
+      answersPromise,
+      scrapePromise,
+    ]);
 
     if (!answersRes.ok) {
       return NextResponse.json({
@@ -120,7 +212,9 @@ export async function POST(request: Request) {
 
     const answersData = (await answersRes.json()) as OlostepAnswersResponse;
     const sources = Array.isArray(answersData.result?.sources)
-      ? answersData.result.sources.filter((s): s is string => typeof s === "string")
+      ? answersData.result.sources.filter(
+          (s): s is string => typeof s === "string"
+        )
       : [];
 
     let onlineFound = false;
@@ -132,11 +226,20 @@ export async function POST(request: Request) {
             ? (JSON.parse(rawJsonContent) as Record<string, unknown>)
             : rawJsonContent;
 
-        if (parsed.exists_online === true || parsed.exists_online === "true") {
+        const rawExists = parsed.exists_online;
+        const existsStr =
+          typeof rawExists === "string" ? rawExists.trim().toLowerCase() : "";
+
+        if (
+          rawExists === true ||
+          existsStr === "true" ||
+          existsStr === "yes"
+        ) {
           onlineFound = true;
         } else if (
-          parsed.exists_online === false ||
-          parsed.exists_online === "false"
+          rawExists === false ||
+          existsStr === "false" ||
+          existsStr === "no"
         ) {
           onlineFound = false;
         } else if (
@@ -148,51 +251,28 @@ export async function POST(request: Request) {
           onlineFound = true;
         }
       } catch {
-        // Ignore malformed JSON from LLM output and fall back safely
         onlineFound = false;
       }
     }
 
-    // 2. If a link was provided, scrape it with Olostep Scrapes API
     let linkMentionsBusiness = false;
-    if (link && isHttpUrl(link)) {
-      try {
-        const scrapeRes = await fetch("https://api.olostep.com/v1/scrapes", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            url_to_scrape: link,
-            formats: ["text", "markdown"],
-          }),
-          signal: controller.signal,
-        });
-
-        if (scrapeRes.ok) {
+    if (scrapeRes) {
+      if (scrapeRes.ok) {
+        try {
           const scrapeData = (await scrapeRes.json()) as OlostepScrapeResponse;
           const combinedText = [
             scrapeData.result?.text_content || "",
             scrapeData.result?.markdown_content || "",
           ].join(" ");
-
           linkMentionsBusiness = textMentionsBusiness(combinedText, name);
-        } else if (scrapeRes.status === 401 || scrapeRes.status === 403) {
-          return NextResponse.json({
-            ok: false,
-            reason: "service_unavailable",
-          });
+        } catch {
+          linkMentionsBusiness = false;
         }
-      } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") {
-          return NextResponse.json({
-            ok: false,
-            reason: "service_unavailable",
-          });
-        }
-        // Individual page scrape failure should not crash verification
-        linkMentionsBusiness = false;
+      } else if (scrapeRes.status === 401 || scrapeRes.status === 403) {
+        return NextResponse.json({
+          ok: false,
+          reason: "service_unavailable",
+        });
       }
     }
 
@@ -202,7 +282,20 @@ export async function POST(request: Request) {
       sources,
       linkMentionsBusiness,
     });
-  } catch {
+  } catch (err) {
+    if (isAbortError(err)) {
+      console.log(
+        "[verify-business] timeout after",
+        Date.now() - routeStart,
+        "ms"
+      );
+    } else {
+      console.log(
+        "[verify-business] request failed after",
+        Date.now() - routeStart,
+        "ms"
+      );
+    }
     return NextResponse.json({
       ok: false,
       reason: "service_unavailable",

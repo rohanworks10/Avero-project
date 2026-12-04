@@ -6,7 +6,6 @@ import Link from "next/link";
 import { useAuth } from "@/providers/AuthProvider";
 import { useBusiness } from "@/providers/BusinessProvider";
 import { CATEGORY_REQUIREMENTS } from "@/lib/businessTypes";
-import { runBusinessVerificationCheck } from "@/lib/verifyBusinessClient";
 
 function formatDate(dateStr?: string): string {
   if (!dateStr) return "";
@@ -52,12 +51,10 @@ export default function BusinessStatusPage() {
     approveBusiness,
     rejectBusiness,
     markBusinessPending,
-    updateBusinessVerification,
     deleteBusiness,
     isLoading: businessLoading,
   } = useBusiness();
 
-  const [isRechecking, setIsRechecking] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   const isLoading = authLoading || businessLoading;
@@ -116,32 +113,6 @@ export default function BusinessStatusPage() {
     router.push("/login");
   }
 
-  async function handleRerunCheck() {
-    if (!business || isRechecking) return;
-    setIsRechecking(true);
-    try {
-      const outcome = await runBusinessVerificationCheck({
-        name: business.name,
-        ownerName: business.ownerName,
-        phone: business.phone,
-        category: business.category,
-        area: business.area,
-        address: business.address,
-        priceRange: business.priceRange,
-        interestTags: business.interestTags,
-        description: business.description,
-        licenseType: business.licenseType,
-        licenseNumber: business.licenseNumber,
-        licenseDocName: business.licenseDocName,
-        gstNumber: business.gstNumber,
-        link: business.websiteLink || business.socialLink,
-      });
-      updateBusinessVerification(business.id, outcome);
-    } finally {
-      setIsRechecking(false);
-    }
-  }
-
   function handleConfirmReset() {
     if (!business) return;
     deleteBusiness(business.id);
@@ -160,6 +131,14 @@ export default function BusinessStatusPage() {
   const isCheckUnavailable =
     verificationSource === "service_unavailable" ||
     business.verificationNote === "Automatic check unavailable";
+  const hasVerificationData =
+    verificationSource !== "not_run" ||
+    typeof business.trustScore === "number" ||
+    Boolean(business.trustReasons?.length) ||
+    Boolean(business.verificationCheckedAt) ||
+    Boolean(business.verificationSources?.length) ||
+    typeof business.onlineCheckFound === "boolean";
+  const statusLabel = isPending ? "Pending" : isVerified ? "Verified" : "Rejected";
 
   return (
     <div className="flex min-h-screen flex-col bg-cream text-foreground">
@@ -511,6 +490,96 @@ export default function BusinessStatusPage() {
             </div>
           )}
 
+          {/* Owner verification report */}
+          <section
+            aria-labelledby="verification-report-title"
+            className="rounded-3xl border border-border/80 bg-card p-6 shadow-sm sm:p-8"
+          >
+            <h3
+              id="verification-report-title"
+              className="font-serif text-lg font-semibold text-teal-navy"
+            >
+              Verification report
+            </h3>
+            <div className="mt-4 space-y-4 text-xs">
+              <p className="font-semibold text-foreground">Status: {statusLabel}</p>
+              <div>
+                <p className="font-semibold text-foreground">
+                  Trust score:{" "}
+                  {typeof business.trustScore === "number"
+                    ? business.trustScore
+                    : "Not available"}
+                </p>
+                <p className="mt-1 text-muted-foreground">
+                  A score of 50 or more is verified automatically. Lower scores are checked by a reviewer.
+                </p>
+              </div>
+
+              {hasVerificationData ? (
+                <>
+                  {business.trustReasons && business.trustReasons.length > 0 && (
+                    <ul className="space-y-1.5 border-t border-border/60 pt-3">
+                      {business.trustReasons.map((reason, idx) => (
+                        <li
+                          key={`${reason.label}-${idx}`}
+                          className="flex items-center justify-between gap-3"
+                        >
+                          <span className="text-foreground">{reason.label}</span>
+                          <span
+                            className={`shrink-0 font-semibold ${
+                              reason.points > 0
+                                ? "text-teal-navy"
+                                : reason.points < 0
+                                ? "text-terracotta"
+                                : "text-muted-foreground"
+                            }`}
+                          >
+                            {reason.points > 0 ? `+${reason.points}` : reason.points}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <p className="border-t border-border/60 pt-3 text-muted-foreground">
+                    Checked on {formatDateTime(business.verificationCheckedAt) || "Not available"}.
+                  </p>
+
+                  {isCheckUnavailable && (
+                    <p className="text-foreground">
+                      Our automatic check was unavailable. A reviewer will check your listing.
+                    </p>
+                  )}
+
+                  {business.verificationSources &&
+                    business.verificationSources.length > 0 && (
+                      <div className="border-t border-border/60 pt-3">
+                        <p className="font-semibold text-teal-navy">Where we found you</p>
+                        <ul className="mt-2 space-y-1.5">
+                          {business.verificationSources.map((source, idx) => (
+                            <li key={`${source}-${idx}`} className="break-all">
+                              <a
+                                href={source}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-primary underline"
+                              >
+                                {source}
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                </>
+              ) : (
+                <p className="border-t border-border/60 pt-3 text-muted-foreground">
+                  No automatic check was run for this listing.
+                </p>
+              )}
+            </div>
+          </section>
+
           {/* Read-Only Summary of Submitted Details */}
           <div className="rounded-3xl border border-border/80 bg-card p-6 shadow-sm sm:p-8">
             <div className="flex items-center justify-between border-b border-border/60 pb-4">
@@ -545,7 +614,9 @@ export default function BusinessStatusPage() {
 
               <div className="sm:col-span-2">
                 <dt className="text-muted-foreground">Address</dt>
-                <dd className="mt-0.5 font-medium text-foreground">{business.address}</dd>
+                <dd className="mt-0.5 font-medium text-foreground">
+                  {business.address || "Not provided"}
+                </dd>
               </div>
 
               <div>
@@ -558,7 +629,9 @@ export default function BusinessStatusPage() {
               <div>
                 <dt className="text-muted-foreground">License</dt>
                 <dd className="mt-0.5 font-medium text-foreground">
-                  {business.licenseType}: {business.licenseNumber}
+                  {business.licenseNumber
+                    ? `${business.licenseType}: ${business.licenseNumber}`
+                    : "Not provided"}
                 </dd>
               </div>
 
@@ -582,7 +655,7 @@ export default function BusinessStatusPage() {
                     <polyline points="14 2 14 8 20 8" />
                   </svg>
                   <span className="truncate">
-                    {business.licenseDocName || "Document attached"}
+                    {business.licenseDocName || "Not provided"}
                   </span>
                 </dd>
               </div>
@@ -622,7 +695,7 @@ export default function BusinessStatusPage() {
               <div className="sm:col-span-2">
                 <dt className="text-muted-foreground">Description</dt>
                 <dd className="mt-0.5 italic text-foreground leading-relaxed">
-                  {business.description}
+                  {business.description || "Not provided"}
                 </dd>
               </div>
             </dl>
@@ -715,111 +788,6 @@ export default function BusinessStatusPage() {
                     </svg>
                     <span>Reject</span>
                   </button>
-                </div>
-              </div>
-
-              {/* Verification Details */}
-              <div className="mt-5 rounded-2xl border border-border/70 bg-cream/60 p-4 space-y-3">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <h4 className="text-xs font-semibold uppercase tracking-wider text-teal-navy">
-                      Verification details
-                    </h4>
-                    <p className="mt-1 text-xs font-medium text-foreground">
-                      {verificationSource === "olostep_live" &&
-                      business.verificationCheckedAt
-                        ? `Automatic check ran at ${formatDateTime(
-                            business.verificationCheckedAt
-                          )}`
-                        : verificationSource === "service_unavailable"
-                        ? "Automatic check unavailable (service error)"
-                        : "Automatic check did not run for this listing (older listing)"}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={isRechecking}
-                    onClick={handleRerunCheck}
-                    className="inline-flex items-center justify-center gap-1.5 self-start rounded-full border border-teal-navy/30 bg-card px-4 py-1.5 text-xs font-semibold text-teal-navy shadow-2xs transition-colors hover:bg-secondary disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer sm:self-center"
-                  >
-                    <svg
-                      viewBox="0 0 24 24"
-                      className={`size-3.5 stroke-current fill-none stroke-2 ${
-                        isRechecking ? "animate-spin" : ""
-                      }`}
-                      aria-hidden="true"
-                    >
-                      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-                      <path d="M21 3v5h-5" />
-                    </svg>
-                    <span>{isRechecking ? "Checking..." : "Re-run automatic check"}</span>
-                  </button>
-                </div>
-
-                {/* Score & Reasons */}
-                {typeof business.trustScore === "number" && (
-                  <div className="border-t border-border/50 pt-3">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-teal-navy">Score</span>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                          business.trustScore >= 50
-                            ? "bg-teal-navy text-primary-foreground"
-                            : "bg-amber text-teal-navy"
-                        }`}
-                      >
-                        {business.trustScore}
-                      </span>
-                    </div>
-                    {business.trustReasons && business.trustReasons.length > 0 && (
-                      <ul className="mt-2 space-y-1 text-xs text-foreground">
-                        {business.trustReasons.map((reason, idx) => (
-                          <li
-                            key={`${reason.label}-${idx}`}
-                            className="flex items-center justify-between gap-2"
-                          >
-                            <span>{reason.label}</span>
-                            <span
-                              className={`font-semibold ${
-                                reason.points > 0
-                                  ? "text-teal-navy"
-                                  : reason.points < 0
-                                  ? "text-terracotta"
-                                  : "text-muted-foreground"
-                              }`}
-                            >
-                              {reason.points > 0 ? `+${reason.points}` : reason.points}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
-
-                {/* Sources */}
-                <div className="border-t border-border/50 pt-3 text-xs">
-                  <span className="font-semibold text-teal-navy">Sources:</span>
-                  {business.verificationSources &&
-                  business.verificationSources.length > 0 ? (
-                    <ul className="mt-1.5 space-y-1">
-                      {business.verificationSources.map((srcUrl, idx) => (
-                        <li key={`${srcUrl}-${idx}`} className="truncate">
-                          <a
-                            href={srcUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-primary underline break-all"
-                          >
-                            {srcUrl}
-                          </a>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <span className="ml-1.5 text-muted-foreground">No sources</span>
-                  )}
                 </div>
               </div>
 
