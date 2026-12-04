@@ -3,16 +3,21 @@ import {
   getListingByIdFromStore,
   addListing,
   updateStatus,
-  getAllListings,
+  getAllListings as getStoreAllListings,
   type Listing,
   type ListingStatus,
   type PriceRange,
   type NewListingInput,
 } from "./listings-store";
 import { getInterestById } from "@/data/interests";
+import {
+  DESTINATIONS,
+  PLACES_DATA,
+  type Place,
+} from "@/lib/places-data";
 
 export type { Listing, ListingStatus, PriceRange, NewListingInput };
-export { addListing, updateStatus, getAllListings };
+export { addListing, updateStatus };
 
 export type ScoredListing = Listing & {
   score: number;
@@ -46,18 +51,113 @@ export type NearbyLocal = Listing & {
   reason: string;
 };
 
-/**
- * Returns all live listings stored in the in-memory / persisted store.
- */
-export function getLiveListings(): Listing[] {
-  return getLiveListingsFromStore();
+export type PlaceMatchPlan = {
+  destination: string;
+  days: DayPlan[];
+  fewMatches: boolean;
+  matchedCount: number;
+};
+
+function placeToListing(place: Place): Listing {
+  const priceRange: PriceRange =
+    place.priceLevel === 1 ? "₹" : place.priceLevel === 2 ? "₹₹" : "₹₹₹";
+  return {
+    id: place.id,
+    name: place.name,
+    category: place.category,
+    area: place.area,
+    priceRange,
+    interestTags: [...place.interests],
+    status: place.verified ? "verified" : "pending",
+    description: place.shortDescription,
+    avgCost: place.avgCost,
+    shortDescription: place.shortDescription,
+    walkMinutes: 10,
+  };
 }
 
 /**
- * Retrieves a single listing by its unique identifier.
+ * Resolves user-entered place text (e.g. "belagavi" or "Belagavi, Karnataka")
+ * to its canonical known destination name in DESTINATIONS, or null if unknown.
+ */
+export function resolveDestinationName(input: string): string | null {
+  const norm = (input || "").split(",")[0].trim().toLowerCase();
+  if (!norm) return null;
+  const match = DESTINATIONS.find((d) => d.toLowerCase() === norm);
+  return match ?? null;
+}
+
+/**
+ * Checks whether a listing belongs to a given trip destination name.
+ */
+export function doesListingMatchPlace(
+  listing: Pick<Listing, "id" | "area">,
+  placeName: string
+): boolean {
+  const normPlace = (placeName || "").split(",")[0].trim().toLowerCase();
+  if (!normPlace) return false;
+
+  const placeEntry = PLACES_DATA.find((p) => p.id === listing.id);
+  if (placeEntry) {
+    return placeEntry.destination.trim().toLowerCase() === normPlace;
+  }
+
+  // Match comma-separated area tokens (e.g. "Fort Area, Belagavi" -> ["fort area", "belagavi"])
+  const areaTokens = listing.area
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (areaTokens.includes(normPlace)) return true;
+
+  // Match whole word inside area if formatted without comma
+  const escaped = normPlace.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}\\b`, "i").test(listing.area);
+}
+
+/**
+ * Returns all listings from the local store plus all curated places across destinations.
+ */
+export function getAllListings(): Listing[] {
+  const storeListings = getStoreAllListings();
+  const seen = new Set(storeListings.map((l) => l.id));
+  const combined: Listing[] = [...storeListings];
+
+  for (const place of PLACES_DATA) {
+    if (!seen.has(place.id)) {
+      seen.add(place.id);
+      combined.push(placeToListing(place));
+    }
+  }
+  return combined;
+}
+
+/**
+ * Returns all live/verified listings from both the store and places-data.
+ */
+export function getLiveListings(): Listing[] {
+  const storeLive = getLiveListingsFromStore();
+  const seen = new Set(storeLive.map((l) => l.id));
+  const combined: Listing[] = [...storeLive];
+
+  for (const place of PLACES_DATA) {
+    if (!seen.has(place.id) && place.verified) {
+      seen.add(place.id);
+      combined.push(placeToListing(place));
+    }
+  }
+  return combined;
+}
+
+/**
+ * Retrieves a single listing by ID from store or curated places-data.
  */
 export function getListingById(id: string): Listing | null {
-  return getListingByIdFromStore(id);
+  const fromStore = getListingByIdFromStore(id);
+  if (fromStore) return fromStore;
+
+  const fromPlaces = PLACES_DATA.find((p) => p.id === id);
+  return fromPlaces ? placeToListing(fromPlaces) : null;
 }
 
 /**
@@ -66,18 +166,14 @@ export function getListingById(id: string): Listing | null {
 function isPriceWithinBudget(priceRange: PriceRange, budget: number): boolean {
   if (!budget || budget <= 0) return true;
 
-  // High budget (₹50,000+ trip budget or ₹2,000+ per stop): all price tiers valid
   if (budget >= 50000 || (budget < 10000 && budget >= 2000)) {
     return true;
   }
 
-  // Moderate budget (₹20,000 to ₹50,000 trip budget or ₹500 to ₹2,000 per stop):
-  // Allow budget (₹) and moderate (₹₹) tiers
   if (budget >= 20000 || (budget < 10000 && budget >= 500)) {
     return priceRange === "₹" || priceRange === "₹₹";
   }
 
-  // Low/tight budget: allow only budget tier (₹)
   return priceRange === "₹";
 }
 
@@ -98,12 +194,26 @@ export function getNearbyLocals(
   );
   const maxScore = interests.size * 2 + 2.5;
 
-  return listings
-    .filter(
-      (listing) =>
-        listing.id !== stop.id &&
-        listing.status === "verified" &&
-        isPriceWithinBudget(listing.priceRange, preferences.budget)
+  const stopPlace =
+    PLACES_DATA.find((p) => p.id === stop.id)?.destination ??
+    (stop.area.split(",").pop()?.trim() || stop.area);
+
+  const sameCityListings = listings.filter(
+    (listing) =>
+      listing.id !== stop.id &&
+      listing.status !== "pending" &&
+      doesListingMatchPlace(listing, stopPlace)
+  );
+  const pool =
+    sameCityListings.length > 0
+      ? sameCityListings
+      : listings.filter(
+          (listing) => listing.id !== stop.id && listing.status !== "pending"
+        );
+
+  return pool
+    .filter((listing) =>
+      isPriceWithinBudget(listing.priceRange, preferences.budget)
     )
     .map((listing) => {
       const overlappingTags = listing.interestTags.filter((tag) =>
@@ -144,27 +254,33 @@ export function getNearbyLocals(
 }
 
 /**
- * Returns live listings scored by interest-tag overlap, filtered by price range
- * against budget, sorted by overlap score descending.
+ * Scores and orders listings for a specific destination (or all if omitted).
  */
 export function matchListings(
   interests: string[],
   budget: number,
-  pace: string = "balanced"
+  pace: string = "balanced",
+  destinationFilter?: string
 ): ScoredListing[] {
   void pace;
-  const live = getLiveListings();
+  const allLive = getLiveListings();
+  const inPlace = destinationFilter
+    ? allLive.filter((item) => doesListingMatchPlace(item, destinationFilter))
+    : allLive;
 
-  // Filter by price range against budget
-  let candidates = live.filter((item) =>
+  if (destinationFilter && inPlace.length === 0) {
+    return [];
+  }
+
+  let candidates = inPlace.filter((item) =>
     isPriceWithinBudget(item.priceRange, budget)
   );
 
-  // If budget filtering removes all items, fall back to affordable tier or all live
+  // If budget filtering removes all items in this place, fall back to affordable or all in this place
   if (candidates.length === 0) {
-    candidates = live.filter((item) => item.priceRange === "₹");
+    candidates = inPlace.filter((item) => item.priceRange === "₹");
     if (candidates.length === 0) {
-      candidates = live;
+      candidates = inPlace;
     }
   }
 
@@ -174,7 +290,6 @@ export function matchListings(
       .filter(Boolean)
   );
 
-  // Score listings by overlap with the requested interest tags
   const scored: ScoredListing[] = candidates.map((listing) => {
     const score = listing.interestTags.reduce((acc, tag) => {
       return normalizedInterests.has(tag.toLowerCase().trim()) ? acc + 1 : acc;
@@ -186,33 +301,66 @@ export function matchListings(
     };
   });
 
-  // Sort descending by match score
   scored.sort((a, b) => b.score - a.score);
-
   return scored;
 }
 
+function getStopsPerDay(pace: string): number {
+  const normalizedPace = (pace || "").toLowerCase().trim();
+  if (normalizedPace === "relaxed") return 2;
+  if (normalizedPace === "packed") return 4;
+  return 3;
+}
+
+function buildDaySlotsFromList(
+  dayStops: Listing[],
+  dayNum: number,
+  stopsPerDay: number
+): DayPlan {
+  const morningListings: Listing[] = [];
+  const afternoonListings: Listing[] = [];
+  const eveningListings: Listing[] = [];
+
+  if (stopsPerDay === 2) {
+    if (dayStops[0]) morningListings.push(dayStops[0]);
+    if (dayStops[1]) afternoonListings.push(dayStops[1]);
+  } else if (stopsPerDay === 4) {
+    if (dayStops[0]) morningListings.push(dayStops[0]);
+    if (dayStops[1]) afternoonListings.push(dayStops[1]);
+    if (dayStops[2]) afternoonListings.push(dayStops[2]);
+    if (dayStops[3]) eveningListings.push(dayStops[3]);
+  } else {
+    if (dayStops[0]) morningListings.push(dayStops[0]);
+    if (dayStops[1]) afternoonListings.push(dayStops[1]);
+    if (dayStops[2]) eveningListings.push(dayStops[2]);
+  }
+
+  return {
+    day: dayNum,
+    dayNumber: dayNum,
+    morning: morningListings[0] ?? null,
+    afternoon: afternoonListings[0] ?? null,
+    evening: eveningListings[0] ?? null,
+    slots: {
+      morning: morningListings,
+      afternoon: afternoonListings,
+      evening: eveningListings,
+    },
+    stops: dayStops,
+  };
+}
+
 /**
- * Splits matched listings into day-wise morning, afternoon and evening slots:
- * - relaxed = 2 stops a day
- * - balanced = 3 stops a day
- * - packed = 4 stops a day
+ * Splits matched listings into day-wise morning, afternoon and evening slots.
  */
 export function groupIntoDays(
   listings: Listing[],
   days: number,
-  pace: string = "balanced"
+  pace: string = "balanced",
+  allowCycle = true
 ): DayPlan[] {
   const totalDays = Math.max(1, Math.round(days || 1));
-  const normalizedPace = (pace || "").toLowerCase().trim();
-
-  let stopsPerDay = 3;
-  if (normalizedPace === "relaxed") {
-    stopsPerDay = 2;
-  } else if (normalizedPace === "packed") {
-    stopsPerDay = 4;
-  }
-
+  const stopsPerDay = getStopsPerDay(pace);
   const result: DayPlan[] = [];
 
   for (let d = 0; d < totalDays; d++) {
@@ -223,47 +371,47 @@ export function groupIntoDays(
       const index = startIndex + s;
       if (index < listings.length) {
         dayStops.push(listings[index]);
-      } else if (listings.length > 0) {
-        // Cycle from top matches if total requested slots exceed available listings
+      } else if (allowCycle && listings.length > 0) {
         dayStops.push(listings[index % listings.length]);
       }
     }
 
-    const morningListings: Listing[] = [];
-    const afternoonListings: Listing[] = [];
-    const eveningListings: Listing[] = [];
-
-    if (stopsPerDay === 2) {
-      // Relaxed: 2 stops (morning, afternoon)
-      if (dayStops[0]) morningListings.push(dayStops[0]);
-      if (dayStops[1]) afternoonListings.push(dayStops[1]);
-    } else if (stopsPerDay === 4) {
-      // Packed: 4 stops (morning, 2 in afternoon, evening)
-      if (dayStops[0]) morningListings.push(dayStops[0]);
-      if (dayStops[1]) afternoonListings.push(dayStops[1]);
-      if (dayStops[2]) afternoonListings.push(dayStops[2]);
-      if (dayStops[3]) eveningListings.push(dayStops[3]);
-    } else {
-      // Balanced: 3 stops (morning, afternoon, evening)
-      if (dayStops[0]) morningListings.push(dayStops[0]);
-      if (dayStops[1]) afternoonListings.push(dayStops[1]);
-      if (dayStops[2]) eveningListings.push(dayStops[2]);
-    }
-
-    result.push({
-      day: d + 1,
-      dayNumber: d + 1,
-      morning: morningListings[0] ?? null,
-      afternoon: afternoonListings[0] ?? null,
-      evening: eveningListings[0] ?? null,
-      slots: {
-        morning: morningListings,
-        afternoon: afternoonListings,
-        evening: eveningListings,
-      },
-      stops: dayStops,
-    });
+    result.push(buildDaySlotsFromList(dayStops, d + 1, stopsPerDay));
   }
 
   return result;
+}
+
+/**
+ * Builds an itinerary plan for a single place within a single- or multi-place trip.
+ * Uses only listings in that place's area/destination without repeating across days.
+ */
+export function buildPlaceItinerary(
+  destinationName: string,
+  daysCount: number,
+  interests: string[],
+  budgetShare: number,
+  pace: string = "balanced"
+): PlaceMatchPlan {
+  const totalDays = Math.max(1, Math.round(daysCount || 1));
+  const stopsPerDay = getStopsPerDay(pace);
+  const scored = matchListings(interests, budgetShare, pace, destinationName);
+
+  const interestMatchedCount = scored.filter((item) => item.score > 0).length;
+  const neededStops = totalDays * stopsPerDay;
+  const hasInterests = interests.length > 0;
+  const fewMatches =
+    scored.length === 0 ||
+    scored.length < neededStops ||
+    (hasInterests && interestMatchedCount < totalDays);
+
+  // Use unique listings for this place; distribute evenly if fewer than needed
+  const dayPlans = groupIntoDays(scored, totalDays, pace, false);
+
+  return {
+    destination: destinationName,
+    days: dayPlans,
+    fewMatches,
+    matchedCount: interestMatchedCount,
+  };
 }

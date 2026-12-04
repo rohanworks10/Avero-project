@@ -27,7 +27,13 @@ import {
   Wine,
 } from "lucide-react";
 import { interests } from "@/data/interests";
-import { type TravelPace, useWizard } from "@/providers/WizardProvider";
+import {
+  type DestinationStop,
+  type TravelPace,
+  useWizard,
+} from "@/providers/WizardProvider";
+import { DESTINATIONS, isValidDestination } from "@/lib/places-data";
+import { resolveDestinationName } from "@/lib/listings";
 import { createTripFromWizard } from "@/lib/trips-store";
 
 const interestIcons: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -96,6 +102,8 @@ const loadingPhrases = [
   "Finalizing your personalized itinerary...",
 ];
 
+const PLACE_COUNTS = [1, 2, 3, 4, 5] as const;
+
 function formatDateDisplay(dateStr: string): string {
   if (!dateStr) return "";
   const parts = dateStr.split("-").map(Number);
@@ -116,11 +124,28 @@ function calculateDays(startDate: string, endDate: string): number {
   return Math.round((end - start) / (1000 * 60 * 60 * 24)) + 1;
 }
 
+/**
+ * Splits total trip days evenly across N places, giving any remainder
+ * days to the earlier places in the route. Minimum 1 day per place.
+ */
+function splitDaysEvenly(totalDays: number, count: number): number[] {
+  const safeCount = Math.max(1, count);
+  if (totalDays <= 0) {
+    return Array.from({ length: safeCount }, () => 1);
+  }
+  const base = Math.floor(totalDays / safeCount);
+  const remainder = totalDays % safeCount;
+  return Array.from({ length: safeCount }, (_, idx) => {
+    const val = base + (idx < remainder ? 1 : 0);
+    return Math.max(1, val);
+  });
+}
+
 export default function TripSetupWizardPage() {
   const router = useRouter();
   const {
     data,
-    setDestination,
+    setDestinations,
     setStartDate,
     setEndDate,
     setTravellers,
@@ -131,18 +156,31 @@ export default function TripSetupWizardPage() {
 
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [errors, setErrors] = useState<{
-    destination?: string;
+    placeErrors?: Record<number, string>;
+    totalDays?: string;
     startDate?: string;
     endDate?: string;
     interests?: string;
   }>({});
+  const [focusedPlaceIdx, setFocusedPlaceIdx] = useState<number | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [loadingPhraseIndex, setLoadingPhraseIndex] = useState(0);
 
-  // Generate unique accessible IDs for Step 1 form fields
   const destinationInputId = useId();
   const startDateInputId = useId();
   const endDateInputId = useId();
+
+  const placeList: DestinationStop[] =
+    Array.isArray(data.destinations) && data.destinations.length > 0
+      ? data.destinations
+      : [{ name: data.destination || "", days: 1 }];
+
+  const placeCount = placeList.length;
+  const tripDays = calculateDays(data.startDate, data.endDate);
+  const plannedDays = placeList.reduce(
+    (sum, p) => sum + Math.max(1, p.days || 1),
+    0
+  );
 
   // Rotating phrases during generating transition
   useEffect(() => {
@@ -153,25 +191,144 @@ export default function TripSetupWizardPage() {
     return () => clearInterval(interval);
   }, [isGenerating]);
 
+  function handlePlaceCountChange(nextCount: number) {
+    const clamped = Math.min(5, Math.max(1, nextCount));
+    const splits = splitDaysEvenly(tripDays, clamped);
+    const updated: DestinationStop[] = Array.from(
+      { length: clamped },
+      (_, idx) => ({
+        name: placeList[idx]?.name ?? "",
+        days: splits[idx] ?? 1,
+      })
+    );
+    setDestinations(updated);
+    setErrors((prev) => ({
+      ...prev,
+      placeErrors: undefined,
+      totalDays: undefined,
+    }));
+  }
+
+  function handlePlaceNameChange(index: number, value: string) {
+    const updated = placeList.map((item, idx) =>
+      idx === index ? { ...item, name: value } : item
+    );
+    setDestinations(updated);
+    if (errors.placeErrors?.[index]) {
+      setErrors((prev) => {
+        const nextPlaceErrors = { ...(prev.placeErrors ?? {}) };
+        delete nextPlaceErrors[index];
+        return { ...prev, placeErrors: nextPlaceErrors };
+      });
+    }
+  }
+
+  function handlePlaceDaysChange(index: number, rawValue: string) {
+    const parsed = Number.parseInt(rawValue, 10);
+    const days = Number.isNaN(parsed) ? 1 : Math.max(1, parsed);
+    const updated = placeList.map((item, idx) =>
+      idx === index ? { ...item, days } : item
+    );
+    setDestinations(updated);
+    if (errors.totalDays) {
+      setErrors((prev) => ({ ...prev, totalDays: undefined }));
+    }
+  }
+
+  function movePlace(index: number, direction: -1 | 1) {
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= placeList.length) return;
+    const updated = [...placeList];
+    const temp = updated[index];
+    updated[index] = updated[targetIndex];
+    updated[targetIndex] = temp;
+    setDestinations(updated);
+    setErrors((prev) => ({ ...prev, placeErrors: undefined }));
+  }
+
+  function handleDateChange(kind: "start" | "end", value: string) {
+    const nextStart = kind === "start" ? value : data.startDate;
+    const nextEnd = kind === "end" ? value : data.endDate;
+
+    if (kind === "start") {
+      setStartDate(value);
+    } else {
+      setEndDate(value);
+    }
+
+    const newTripDays = calculateDays(nextStart, nextEnd);
+    if (newTripDays > 0) {
+      const splits = splitDaysEvenly(newTripDays, placeList.length);
+      const updated = placeList.map((item, idx) => ({
+        ...item,
+        days: splits[idx] ?? 1,
+      }));
+      setDestinations(updated);
+    }
+
+    setErrors((prev) => ({
+      ...prev,
+      startDate: kind === "start" ? undefined : prev.startDate,
+      endDate: kind === "end" ? undefined : prev.endDate,
+      totalDays: undefined,
+    }));
+  }
+
   // Validation per step
   function validateStep(step: number): boolean {
     const nextErrors: typeof errors = {};
 
     if (step === 1) {
-      if (!data.destination.trim()) {
-        nextErrors.destination = "Please enter a destination.";
+      const placeErrors: Record<number, string> = {};
+      const seen = new Map<string, number>();
+
+      placeList.forEach((item, idx) => {
+        const trimmed = item.name.trim();
+        if (!trimmed) {
+          placeErrors[idx] = "Please enter a destination.";
+          return;
+        }
+        if (!isValidDestination(trimmed)) {
+          placeErrors[idx] =
+            "Unknown destination. Please pick a place from the suggestions (e.g. Belagavi, Goa, Hampi).";
+          return;
+        }
+        const canonical = resolveDestinationName(trimmed) ?? trimmed;
+        const normKey = canonical.toLowerCase();
+        if (seen.has(normKey)) {
+          placeErrors[idx] = `${canonical} is already in your route. Choose a different place.`;
+        } else {
+          seen.set(normKey, idx);
+        }
+      });
+
+      if (Object.keys(placeErrors).length > 0) {
+        nextErrors.placeErrors = placeErrors;
       }
+
       if (!data.startDate) {
         nextErrors.startDate = "Please select a start date.";
       }
       if (!data.endDate) {
         nextErrors.endDate = "Please select an end date.";
-      } else if (data.startDate && data.endDate <= data.startDate) {
-        nextErrors.endDate = "End date must be after start date.";
+      } else if (data.startDate && data.endDate < data.startDate) {
+        nextErrors.endDate = "End date must be on or after start date.";
+      }
+
+      const calculatedTripDays = calculateDays(data.startDate, data.endDate);
+      if (calculatedTripDays > 0 && placeList.length > 1) {
+        const currentPlanned = placeList.reduce(
+          (sum, p) => sum + Math.max(1, p.days || 1),
+          0
+        );
+        if (currentPlanned !== calculatedTripDays) {
+          nextErrors.totalDays = `Total planned days (${currentPlanned}) must equal your ${calculatedTripDays}-day trip.`;
+        }
       }
     } else if (step === 4) {
       if (data.interests.length < 2) {
-        nextErrors.interests = "Please pick at least 2 interests to personalize your itinerary.";
+        nextErrors.interests =
+          "Please pick at least 2 interests to personalize your itinerary.";
       }
     }
 
@@ -181,6 +338,18 @@ export default function TripSetupWizardPage() {
 
   function handleNext() {
     if (!validateStep(currentStep)) return;
+    if (currentStep === 1) {
+      // Canonicalize destination names and ensure 1-place uses exact tripDays
+      const normalizedStops: DestinationStop[] = placeList.map((item, idx) => ({
+        name: resolveDestinationName(item.name) ?? item.name.trim(),
+        days:
+          placeList.length === 1 && idx === 0 && tripDays > 0
+            ? tripDays
+            : Math.max(1, item.days || 1),
+      }));
+      setDestinations(normalizedStops);
+    }
+
     if (currentStep < 4) {
       setCurrentStep((prev) => prev + 1);
     } else {
@@ -198,9 +367,13 @@ export default function TripSetupWizardPage() {
   function handleFinalSubmit() {
     if (!validateStep(4)) return;
     setIsGenerating(true);
-    // Replace current trip completely with the new trip generated from this wizard session
     const newTrip = createTripFromWizard(data);
-    console.log("[avero] trip-setup: created and replaced current trip with", newTrip.destination, newTrip.days.length, "days");
+    console.log(
+      "[avero] trip-setup: created and replaced current trip with",
+      newTrip.destination,
+      newTrip.days.length,
+      "days"
+    );
     setTimeout(() => {
       router.push("/trip/itinerary");
     }, 2500);
@@ -216,8 +389,6 @@ export default function TripSetupWizardPage() {
       setErrors((prev) => ({ ...prev, interests: undefined }));
     }
   }
-
-  const tripDays = calculateDays(data.startDate, data.endDate);
 
   return (
     <div className="flex min-h-screen flex-col bg-cream text-foreground">
@@ -344,51 +515,247 @@ export default function TripSetupWizardPage() {
                     </p>
 
                     <div className="mt-6 space-y-5">
-                      {/* Destination Input */}
+                      {/* Number of places selector */}
                       <div>
-                        <label
-                          htmlFor={destinationInputId}
-                          className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                        >
-                          Destination
-                        </label>
+                        <span className="block text-xs font-semibold uppercase tracking-wider text-teal-navy">
+                          How many places do you want to visit?
+                        </span>
                         <div
-                          className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
-                            errors.destination
-                              ? "border-destructive"
-                              : "border-border"
-                          }`}
+                          role="group"
+                          aria-label="How many places do you want to visit?"
+                          className="mt-2 inline-flex flex-wrap gap-2"
                         >
-                          <MapPin
-                            aria-hidden="true"
-                            className="size-4 shrink-0 text-teal-navy"
-                          />
-                          <input
-                            id={destinationInputId}
-                            type="text"
-                            value={data.destination}
-                            onChange={(e) => {
-                              setDestination(e.target.value);
-                              if (errors.destination) {
-                                setErrors((prev) => ({
-                                  ...prev,
-                                  destination: undefined,
-                                }));
-                              }
-                            }}
-                            placeholder="e.g. Belagavi, Karnataka"
-                            className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                          />
+                          {PLACE_COUNTS.map((count) => {
+                            const active = placeCount === count;
+                            return (
+                              <button
+                                key={count}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => handlePlaceCountChange(count)}
+                                className={`flex h-10 min-w-11 items-center justify-center rounded-full border px-4 text-sm font-semibold transition-all cursor-pointer ${
+                                  active
+                                    ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                                    : "border-border bg-cream/60 text-teal-navy hover:border-primary/40 hover:bg-secondary"
+                                }`}
+                              >
+                                {count}
+                              </button>
+                            );
+                          })}
                         </div>
-                        {errors.destination && (
-                          <p
-                            role="alert"
-                            className="px-4 pt-1.5 text-xs text-destructive"
-                          >
-                            {errors.destination}
-                          </p>
-                        )}
                       </div>
+
+                      <datalist id="avero-known-destinations">
+                        {DESTINATIONS.map((dest) => (
+                          <option key={dest} value={dest} />
+                        ))}
+                      </datalist>
+
+                      {/* Place Fields */}
+                      <div className="space-y-3">
+                        {placeList.map((stop, idx) => {
+                          const rowError = errors.placeErrors?.[idx];
+                          const inputId =
+                            idx === 0
+                              ? destinationInputId
+                              : `${destinationInputId}-${idx}`;
+                          const query = stop.name.trim().toLowerCase();
+                          const suggestions =
+                            focusedPlaceIdx === idx
+                              ? DESTINATIONS.filter(
+                                  (d) =>
+                                    !query ||
+                                    d.toLowerCase().includes(query)
+                                )
+                              : [];
+
+                          return (
+                            <div
+                              key={idx}
+                              className={
+                                placeCount > 1
+                                  ? "rounded-2xl border border-border/80 bg-cream/35 p-3.5"
+                                  : ""
+                              }
+                            >
+                              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
+                                <div className="relative flex-1">
+                                  <label
+                                    htmlFor={inputId}
+                                    className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
+                                  >
+                                    {placeCount === 1
+                                      ? "Destination"
+                                      : `Place ${idx + 1}`}
+                                  </label>
+                                  <div
+                                    className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
+                                      rowError
+                                        ? "border-destructive"
+                                        : "border-border"
+                                    }`}
+                                  >
+                                    <MapPin
+                                      aria-hidden="true"
+                                      className="size-4 shrink-0 text-teal-navy"
+                                    />
+                                    <input
+                                      id={inputId}
+                                      list="avero-known-destinations"
+                                      type="text"
+                                      value={stop.name}
+                                      onFocus={() => setFocusedPlaceIdx(idx)}
+                                      onBlur={() => {
+                                        setTimeout(() => {
+                                          setFocusedPlaceIdx((cur) =>
+                                            cur === idx ? null : cur
+                                          );
+                                        }, 150);
+                                      }}
+                                      onChange={(e) =>
+                                        handlePlaceNameChange(idx, e.target.value)
+                                      }
+                                      placeholder={
+                                        placeCount === 1
+                                          ? "e.g. Belagavi, Goa, Hampi"
+                                          : `Choose Place ${idx + 1} (e.g. ${
+                                              DESTINATIONS[idx % DESTINATIONS.length]
+                                            })`
+                                      }
+                                      className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+                                    />
+                                  </div>
+
+                                  {/* Quick suggestions dropdown when typing */}
+                                  {focusedPlaceIdx === idx &&
+                                    suggestions.length > 0 &&
+                                    !suggestions.some(
+                                      (s) =>
+                                        s.toLowerCase() ===
+                                        stop.name.trim().toLowerCase()
+                                    ) && (
+                                      <div
+                                        role="listbox"
+                                        aria-label={`Suggested destinations for Place ${idx + 1}`}
+                                        className="absolute left-0 right-0 top-full z-20 mt-1 max-h-44 overflow-y-auto rounded-2xl border border-border bg-card p-1.5 shadow-md"
+                                      >
+                                        {suggestions.map((dest) => (
+                                          <button
+                                            key={dest}
+                                            type="button"
+                                            onMouseDown={(e) => {
+                                              e.preventDefault();
+                                              handlePlaceNameChange(idx, dest);
+                                              setFocusedPlaceIdx(null);
+                                            }}
+                                            className="flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-left text-xs font-medium text-teal-navy transition-colors hover:bg-secondary cursor-pointer"
+                                          >
+                                            <span>{dest}</span>
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                </div>
+
+                                {/* Days & Up/Down controls when >1 place */}
+                                {placeCount > 1 && (
+                                  <div className="flex items-end gap-2">
+                                    <div>
+                                      <label
+                                        htmlFor={`place-days-${idx}`}
+                                        className="block text-[11px] font-semibold uppercase tracking-wider text-teal-navy/80"
+                                      >
+                                        Days in this place
+                                      </label>
+                                      <input
+                                        id={`place-days-${idx}`}
+                                        type="number"
+                                        min={1}
+                                        max={30}
+                                        value={stop.days}
+                                        onChange={(e) =>
+                                          handlePlaceDaysChange(
+                                            idx,
+                                            e.target.value
+                                          )
+                                        }
+                                        className="mt-1.5 h-12 w-24 rounded-full border border-border bg-cream/60 px-4 text-center text-sm font-semibold text-teal-navy outline-none focus:border-primary focus:ring-2 focus:ring-ring/20"
+                                      />
+                                    </div>
+
+                                    <div className="flex h-12 items-center gap-1">
+                                      <button
+                                        type="button"
+                                        aria-label={`Move Place ${idx + 1} up`}
+                                        disabled={idx === 0}
+                                        onClick={() => movePlace(idx, -1)}
+                                        className="flex size-10 items-center justify-center rounded-full border border-border bg-card text-teal-navy transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
+                                      >
+                                        <svg
+                                          viewBox="0 0 24 24"
+                                          className="size-4 stroke-current fill-none stroke-2 stroke-linecap-round stroke-linejoin-round"
+                                          aria-hidden="true"
+                                        >
+                                          <path d="m18 15-6-6-6 6" />
+                                        </svg>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-label={`Move Place ${idx + 1} down`}
+                                        disabled={idx === placeList.length - 1}
+                                        onClick={() => movePlace(idx, 1)}
+                                        className="flex size-10 items-center justify-center rounded-full border border-border bg-card text-teal-navy transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
+                                      >
+                                        <svg
+                                          viewBox="0 0 24 24"
+                                          className="size-4 stroke-current fill-none stroke-2 stroke-linecap-round stroke-linejoin-round"
+                                          aria-hidden="true"
+                                        >
+                                          <path d="m6 9 6 6 6-6" />
+                                        </svg>
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              {rowError && (
+                                <p
+                                  role="alert"
+                                  className="px-4 pt-1.5 text-xs text-destructive"
+                                >
+                                  {rowError}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Live Total Days Counter for multi-place */}
+                      {placeCount > 1 && (
+                        <div className="rounded-2xl border border-border/70 bg-secondary/40 px-4 py-2.5">
+                          <p
+                            className={`text-xs font-semibold ${
+                              tripDays > 0 && plannedDays !== tripDays
+                                ? "text-destructive"
+                                : "text-teal-navy"
+                            }`}
+                          >
+                            Total: {plannedDays} of{" "}
+                            {tripDays > 0 ? tripDays : "?"} days planned
+                          </p>
+                          {errors.totalDays && (
+                            <p
+                              role="alert"
+                              className="mt-1 text-xs font-medium text-destructive"
+                            >
+                              {errors.totalDays}
+                            </p>
+                          )}
+                        </div>
+                      )}
 
                       {/* Dates Grid */}
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -398,7 +765,7 @@ export default function TripSetupWizardPage() {
                             htmlFor={startDateInputId}
                             className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
                           >
-                            Start date
+                            Start Date
                           </label>
                           <div
                             className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
@@ -415,15 +782,9 @@ export default function TripSetupWizardPage() {
                               id={startDateInputId}
                               type="date"
                               value={data.startDate}
-                              onChange={(e) => {
-                                setStartDate(e.target.value);
-                                if (errors.startDate) {
-                                  setErrors((prev) => ({
-                                    ...prev,
-                                    startDate: undefined,
-                                  }));
-                                }
-                              }}
+                              onChange={(e) =>
+                                handleDateChange("start", e.target.value)
+                              }
                               className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none"
                             />
                           </div>
@@ -443,7 +804,7 @@ export default function TripSetupWizardPage() {
                             htmlFor={endDateInputId}
                             className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
                           >
-                            End date
+                            End Date
                           </label>
                           <div
                             className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
@@ -461,15 +822,9 @@ export default function TripSetupWizardPage() {
                               type="date"
                               value={data.endDate}
                               min={data.startDate || undefined}
-                              onChange={(e) => {
-                                setEndDate(e.target.value);
-                                if (errors.endDate) {
-                                  setErrors((prev) => ({
-                                    ...prev,
-                                    endDate: undefined,
-                                  }));
-                                }
-                              }}
+                              onChange={(e) =>
+                                handleDateChange("end", e.target.value)
+                              }
                               className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none"
                             />
                           </div>
@@ -496,7 +851,10 @@ export default function TripSetupWizardPage() {
                               className="size-5 text-teal-navy"
                             />
                             <span className="text-sm font-medium text-foreground">
-                              {data.travellers} {data.travellers === 1 ? "Traveller" : "Travellers"}
+                              {data.travellers}{" "}
+                              {data.travellers === 1
+                                ? "Traveller"
+                                : "Travellers"}
                             </span>
                           </div>
 
@@ -714,8 +1072,7 @@ export default function TripSetupWizardPage() {
 
                       <div className="flex flex-wrap gap-2.5">
                         {interests.map((interest) => {
-                          const Icon =
-                            interestIcons[interest.icon] || Compass;
+                          const Icon = interestIcons[interest.icon] || Compass;
                           const isSelected = data.interests.includes(
                             interest.id
                           );
@@ -804,18 +1161,40 @@ export default function TripSetupWizardPage() {
                 </div>
 
                 <div className="mt-5 space-y-4 text-sm">
-                  {/* Destination */}
+                  {/* Destination(s) */}
                   <div className="flex items-start gap-3">
                     <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-teal-navy/10 text-teal-navy">
                       <MapPin className="size-4" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                        Destination
+                        {placeCount > 1 ? "Route" : "Destination"}
                       </span>
-                      <p className="truncate font-medium text-foreground">
-                        {data.destination || <span className="italic text-muted-foreground">Enter destination</span>}
-                      </p>
+                      {placeCount > 1 ? (
+                        <p className="font-medium text-foreground">
+                          {placeList.some((p) => p.name.trim()) ? (
+                            placeList
+                              .map((p, i) =>
+                                p.name.trim()
+                                  ? `${p.name.trim()} (${p.days}d)`
+                                  : `Place ${i + 1}`
+                              )
+                              .join(" → ")
+                          ) : (
+                            <span className="italic text-muted-foreground">
+                              Enter destinations
+                            </span>
+                          )}
+                        </p>
+                      ) : (
+                        <p className="truncate font-medium text-foreground">
+                          {placeList[0]?.name || (
+                            <span className="italic text-muted-foreground">
+                              Enter destination
+                            </span>
+                          )}
+                        </p>
+                      )}
                     </div>
                     {currentStep !== 1 && (
                       <button
@@ -839,7 +1218,7 @@ export default function TripSetupWizardPage() {
                       </span>
                       <p className="font-medium text-foreground">
                         {data.startDate && data.endDate
-                          ? `${formatDateDisplay(data.startDate)} – ${formatDateDisplay(data.endDate)} (${tripDays} Days)`
+                          ? `${formatDateDisplay(data.startDate)} – ${formatDateDisplay(data.endDate)} (${tripDays} ${tripDays === 1 ? "Day" : "Days"})`
                           : "Dates not set yet"}
                       </p>
                     </div>
@@ -864,7 +1243,8 @@ export default function TripSetupWizardPage() {
                         Group size
                       </span>
                       <p className="font-medium text-foreground">
-                        {data.travellers} {data.travellers === 1 ? "Adult" : "Adults"}
+                        {data.travellers}{" "}
+                        {data.travellers === 1 ? "Adult" : "Adults"}
                       </p>
                     </div>
                     {currentStep !== 1 && (
@@ -914,7 +1294,13 @@ export default function TripSetupWizardPage() {
                       <p className="font-medium text-foreground">
                         {data.pace.charAt(0).toUpperCase() + data.pace.slice(1)}{" "}
                         <span className="text-xs text-muted-foreground">
-                          ({data.pace === "relaxed" ? "2 stops/day" : data.pace === "packed" ? "4 stops/day" : "3 stops/day"})
+                          (
+                          {data.pace === "relaxed"
+                            ? "2 stops/day"
+                            : data.pace === "packed"
+                            ? "4 stops/day"
+                            : "3 stops/day"}
+                          )
                         </span>
                       </p>
                     </div>
@@ -937,7 +1323,9 @@ export default function TripSetupWizardPage() {
                     {data.interests.length > 0 ? (
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {data.interests.map((id) => {
-                          const interestObj = interests.find((i) => i.id === id);
+                          const interestObj = interests.find(
+                            (i) => i.id === id
+                          );
                           return (
                             <span
                               key={id}

@@ -15,8 +15,14 @@ import { clearCurrentTrip } from "@/lib/trips-store";
 
 export type TravelPace = "relaxed" | "balanced" | "packed";
 
+export type DestinationStop = {
+  name: string;
+  days: number;
+};
+
 export type WizardData = {
   destination: string;
+  destinations: DestinationStop[];
   startDate: string;
   endDate: string;
   travellers: number;
@@ -30,6 +36,7 @@ export type WizardContextValue = {
   updateWizard: (updates: Partial<WizardData>) => void;
   resetWizard: () => void;
   setDestination: (destination: string) => void;
+  setDestinations: (destinations: DestinationStop[]) => void;
   setStartDate: (startDate: string) => void;
   setEndDate: (endDate: string) => void;
   setTravellers: (travellers: number) => void;
@@ -42,6 +49,7 @@ const STORAGE_KEY = "avero_wizard_data";
 
 export const DEFAULT_WIZARD_DATA: WizardData = {
   destination: "",
+  destinations: [{ name: "", days: 1 }],
   startDate: "",
   endDate: "",
   travellers: 2,
@@ -54,6 +62,42 @@ const WizardContext = createContext<WizardContextValue | null>(null);
 
 function isWizardData(value: unknown): value is Partial<WizardData> {
   return typeof value === "object" && value !== null;
+}
+
+function normalizeDestinationsFromStored(
+  stored: Partial<WizardData>
+): DestinationStop[] {
+  if (Array.isArray(stored.destinations) && stored.destinations.length > 0) {
+    const valid = stored.destinations
+      .filter(
+        (d): d is DestinationStop =>
+          Boolean(d) &&
+          typeof d === "object" &&
+          typeof d.name === "string"
+      )
+      .slice(0, 5)
+      .map((d) => ({
+        name: d.name,
+        days:
+          typeof d.days === "number" && Number.isFinite(d.days) && d.days >= 1
+            ? Math.round(d.days)
+            : 1,
+      }));
+    if (valid.length > 0) return valid;
+  }
+
+  if (typeof stored.destination === "string" && stored.destination.trim()) {
+    return [{ name: stored.destination, days: 1 }];
+  }
+
+  return [{ name: "", days: 1 }];
+}
+
+function formatDestinationString(destinations: DestinationStop[]): string {
+  const names = destinations.map((d) => d.name.trim()).filter(Boolean);
+  if (names.length === 0) return "";
+  if (names.length === 1) return names[0];
+  return names.join(" → ");
 }
 
 function readStoredData(): Partial<WizardData> | null {
@@ -89,31 +133,42 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     const stored = readStoredData();
     if (stored) {
       queueMicrotask(() => {
-        setData((prev) => ({
-          ...prev,
-          ...stored,
-          travellers:
-            typeof stored.travellers === "number" &&
-            stored.travellers >= 1 &&
-            stored.travellers <= 10
-              ? stored.travellers
-              : prev.travellers,
-          budget:
-            typeof stored.budget === "number" &&
-            stored.budget >= 5000 &&
-            stored.budget <= 100000
-              ? stored.budget
-              : prev.budget,
-          pace:
-            stored.pace === "relaxed" ||
-            stored.pace === "balanced" ||
-            stored.pace === "packed"
-              ? stored.pace
-              : prev.pace,
-          interests: Array.isArray(stored.interests)
-            ? stored.interests
-            : prev.interests,
-        }));
+        setData((prev) => {
+          const normalizedDestinations = normalizeDestinationsFromStored(stored);
+          const formattedDest =
+            formatDestinationString(normalizedDestinations) ||
+            (typeof stored.destination === "string"
+              ? stored.destination
+              : prev.destination);
+
+          return {
+            ...prev,
+            ...stored,
+            destination: formattedDest,
+            destinations: normalizedDestinations,
+            travellers:
+              typeof stored.travellers === "number" &&
+              stored.travellers >= 1 &&
+              stored.travellers <= 10
+                ? stored.travellers
+                : prev.travellers,
+            budget:
+              typeof stored.budget === "number" &&
+              stored.budget >= 5000 &&
+              stored.budget <= 100000
+                ? stored.budget
+                : prev.budget,
+            pace:
+              stored.pace === "relaxed" ||
+              stored.pace === "balanced" ||
+              stored.pace === "packed"
+                ? stored.pace
+                : prev.pace,
+            interests: Array.isArray(stored.interests)
+              ? stored.interests
+              : prev.interests,
+          };
+        });
       });
     }
   }, []);
@@ -121,14 +176,19 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   const updateWizard = useCallback((updates: Partial<WizardData>) => {
     setData((prev) => {
       const next = { ...prev, ...updates };
-      console.log("[avero] updateWizard → writing avero_wizard_data", Object.keys(updates));
+      console.log(
+        "[avero] updateWizard → writing avero_wizard_data",
+        Object.keys(updates)
+      );
       writeStoredData(next);
       return next;
     });
   }, []);
 
   const resetWizard = useCallback(() => {
-    console.log("[avero] resetWizard called — clearing avero_wizard_data and resetting state");
+    console.log(
+      "[avero] resetWizard called — clearing avero_wizard_data and resetting state"
+    );
     setData(DEFAULT_WIZARD_DATA);
     try {
       if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
@@ -142,7 +202,13 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   // When user identity changes (login, logout, switch account), clear wizard state and current trip
   useEffect(() => {
     if (userRef.current !== user?.email) {
-      console.log("[avero] user changed from", userRef.current, "to", user?.email, "-> resetting wizard & clearing current trip");
+      console.log(
+        "[avero] user changed from",
+        userRef.current,
+        "to",
+        user?.email,
+        "-> resetting wizard & clearing current trip"
+      );
       userRef.current = user?.email;
       resetWizard();
       clearCurrentTrip();
@@ -150,9 +216,23 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   }, [user?.email, resetWizard]);
 
   const setDestination = useCallback(
-    (destination: string) => updateWizard({ destination }),
+    (destination: string) =>
+      updateWizard({
+        destination,
+        destinations: [{ name: destination, days: 1 }],
+      }),
     [updateWizard]
   );
+
+  const setDestinations = useCallback(
+    (destinations: DestinationStop[]) =>
+      updateWizard({
+        destinations,
+        destination: formatDestinationString(destinations),
+      }),
+    [updateWizard]
+  );
+
   const setStartDate = useCallback(
     (startDate: string) => updateWizard({ startDate }),
     [updateWizard]
@@ -184,6 +264,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       updateWizard,
       resetWizard,
       setDestination,
+      setDestinations,
       setStartDate,
       setEndDate,
       setTravellers,
@@ -196,6 +277,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       updateWizard,
       resetWizard,
       setDestination,
+      setDestinations,
       setStartDate,
       setEndDate,
       setTravellers,
@@ -217,4 +299,3 @@ export function useWizard(): WizardContextValue {
   }
   return context;
 }
-
