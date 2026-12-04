@@ -27,6 +27,7 @@ import {
   Wine,
 } from "lucide-react";
 import { interests } from "@/data/interests";
+import { EmergencyHelp } from "@/components/emergency/EmergencyHelp";
 import {
   type DestinationStop,
   type TravelPace,
@@ -391,7 +392,7 @@ export default function TripSetupWizardPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-cream text-foreground">
+    <div className="flex min-h-screen flex-col bg-cream pb-24 text-foreground sm:pb-0">
       {/* Top Wizard Header */}
       <header className="border-b border-border/50 bg-cream/90 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
@@ -420,6 +421,7 @@ export default function TripSetupWizardPage() {
           </Link>
 
           <div className="flex items-center gap-3">
+            <EmergencyHelp />
             <span className="text-xs font-semibold uppercase tracking-wider text-teal-navy/70">
               Step {currentStep} of 4
             </span>

@@ -16,7 +16,6 @@ import {
   type NearbyLocal,
 } from "@/lib/listings";
 import {
-  addLocalListingToTrip,
   addListingToTrip,
   addStoreToStop,
   removeStoreFromStop,
@@ -31,6 +30,7 @@ import {
   type TripSlot,
 } from "@/lib/trips-store";
 import { useWizard } from "@/providers/WizardProvider";
+import { useBusiness } from "@/providers/BusinessProvider";
 
 const slotDetails: {
   slot: TripSlot;
@@ -53,6 +53,7 @@ function formatDayDateShort(date: string): string {
 export default function ItineraryPage() {
   const router = useRouter();
   const { data: wizardData } = useWizard();
+  const { businesses, isLoading: businessesLoading } = useBusiness();
   const [trip, setTrip] = useState<Trip | null>(null);
   const [listings, setListings] = useState<Listing[]>([]);
   const [isReady, setIsReady] = useState(false);
@@ -61,6 +62,10 @@ export default function ItineraryPage() {
   const [activeListing, setActiveListing] = useState<Listing | null>(null);
 
   useEffect(() => {
+    if (businessesLoading) return;
+    const travellerListings = getAllListings(businesses);
+    queueMicrotask(() => setListings(travellerListings));
+
     const existing = getCurrentTrip();
     if (existing) {
       console.log(
@@ -83,7 +88,7 @@ export default function ItineraryPage() {
       return;
     }
 
-    const created = createTripFromWizard(wizardData);
+    const created = createTripFromWizard(wizardData, travellerListings);
     console.log(
       "[avero] itinerary created trip from wizardData:",
       created.destination,
@@ -94,12 +99,7 @@ export default function ItineraryPage() {
       setTrip(created);
       setIsReady(true);
     });
-  }, [router, wizardData]);
-
-  useEffect(() => {
-    const storedListings = getAllListings();
-    queueMicrotask(() => setListings(storedListings));
-  }, []);
+  }, [businesses, businessesLoading, router, wizardData]);
 
   function handleRemoveListing(listingId: string) {
     const updated = removeListingFromTrip(listingId);
@@ -107,7 +107,7 @@ export default function ItineraryPage() {
   }
 
   function handleAddLocal(local: NearbyLocal) {
-    const updated = addLocalListingToTrip(local.id);
+    const updated = addListingToTrip(local.id, undefined, undefined, listings);
     if (updated) setTrip(updated);
   }
 
@@ -134,7 +134,7 @@ export default function ItineraryPage() {
     dayNumber: number,
     slot: TripSlot
   ) {
-    const updated = addListingToTrip(listingId, dayNumber, slot);
+    const updated = addListingToTrip(listingId, dayNumber, slot, listings);
     if (updated) setTrip(updated);
   }
 
@@ -304,8 +304,8 @@ export default function ItineraryPage() {
 
   if (!isReady || !normalizedTrip) {
     return (
-      <div className="flex min-h-screen flex-col bg-cream text-teal-navy">
-        <Navbar />
+      <div className="flex min-h-screen flex-col bg-cream pb-24 text-teal-navy sm:pb-0">
+        <Navbar showEmergency />
         <main className="flex flex-1 items-center justify-center p-8">
           <p className="font-serif text-xl font-medium">
             Putting your local itinerary together...
@@ -325,11 +325,11 @@ export default function ItineraryPage() {
     .slice(0, 3)
     .map((interest) => getInterestById(interest)?.label ?? interest);
   const hasStops = numberedSlots.some((slot) => slot.listing !== null);
-  const estimatedCost = estimateTripCost(normalizedTrip);
+  const estimatedCost = estimateTripCost(normalizedTrip, listings);
 
   return (
-    <div className="flex min-h-screen flex-col bg-cream text-teal-navy">
-      <Navbar />
+    <div className="flex min-h-screen flex-col bg-cream pb-24 text-teal-navy sm:pb-0">
+      <Navbar showEmergency />
 
       <main className="flex-1">
         <header className="avero-gradient">
@@ -574,6 +574,7 @@ export default function ItineraryPage() {
                   })
                 )}
                 trip={normalizedTrip}
+                listings={listings}
                 onSelectListing={setActiveListing}
                 onAddListing={handleAddJourneyListing}
                 onAddStore={handleAddJourneyStore}

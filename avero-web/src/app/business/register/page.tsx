@@ -24,6 +24,7 @@ import {
 import { isValidGstFormat } from "@/lib/gst";
 import { runBusinessVerificationCheck } from "@/lib/verifyBusinessClient";
 import { interests } from "@/data/interests";
+import { DESTINATIONS } from "@/lib/places-data";
 
 function isOptionalHttpUrl(value: string): boolean {
   const trimmed = value.trim();
@@ -66,6 +67,7 @@ type FormState = {
   category: BusinessCategory;
   // Step 2: Location and offering
   area: string;
+  place: string;
   address: string;
   priceRange: BusinessPriceRange;
   interestTags: string[];
@@ -87,6 +89,7 @@ const DEFAULT_FORM: FormState = {
   phone: "",
   category: "restaurant",
   area: "",
+  place: "",
   address: "",
   priceRange: "mid",
   interestTags: [],
@@ -136,6 +139,7 @@ function BusinessRegisterContent() {
   const ownerNameId = useId();
   const phoneId = useId();
   const areaId = useId();
+  const placeId = useId();
   const addressId = useId();
   const descriptionId = useId();
   const licenseTypeId = useId();
@@ -201,6 +205,7 @@ function BusinessRegisterContent() {
             phone: existing.phone,
             category: existing.category,
             area: existing.area,
+            place: existing.place || "",
             address: existing.address,
             priceRange: existing.priceRange,
             interestTags: existing.interestTags,
@@ -337,6 +342,9 @@ function BusinessRegisterContent() {
         nextErrors.category = "Please select a business category.";
       }
     } else if (step === 2) {
+      if (!DESTINATIONS.includes(form.place as (typeof DESTINATIONS)[number])) {
+        nextErrors.place = "Please select a town or place.";
+      }
       if (!form.area.trim()) {
         nextErrors.area = "Please enter the neighborhood or city area.";
       }
@@ -425,6 +433,7 @@ function BusinessRegisterContent() {
         phone: form.phone.trim(),
         category: form.category,
         area: cleanArea,
+        place: form.place,
         address: form.address.trim(),
         priceRange: form.priceRange,
         interestTags: form.interestTags,
@@ -809,6 +818,37 @@ function BusinessRegisterContent() {
                 </p>
 
                 <div className="mt-6 space-y-5">
+                  {/* Area */}
+                  <div>
+                    <label
+                      htmlFor={placeId}
+                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
+                    >
+                      Town / place *
+                    </label>
+                    <select
+                      id={placeId}
+                      required
+                      value={form.place}
+                      onChange={(e) => updateForm("place", e.target.value)}
+                      className={`mt-1.5 h-12 w-full rounded-full border bg-cream/60 px-4 text-sm text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-ring/20 ${
+                        errors.place ? "border-destructive" : "border-border"
+                      }`}
+                    >
+                      <option value="">Select a town or place</option>
+                      {DESTINATIONS.map((destination) => (
+                        <option key={destination} value={destination}>
+                          {destination}
+                        </option>
+                      ))}
+                    </select>
+                    {errors.place && (
+                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
+                        {errors.place}
+                      </p>
+                    )}
+                  </div>
+
                   {/* Area */}
                   <div>
                     <label
@@ -1303,6 +1343,10 @@ function BusinessRegisterContent() {
                       </button>
                     </div>
                     <dl className="mt-3 space-y-2.5 text-xs">
+                      <div>
+                        <dt className="text-muted-foreground">Town / place</dt>
+                        <dd className="font-medium text-foreground">{form.place}</dd>
+                      </div>
                       <div>
                         <dt className="text-muted-foreground">Area</dt>
                         <dd className="font-medium text-foreground">{form.area}</dd>

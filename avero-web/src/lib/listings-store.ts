@@ -9,6 +9,8 @@ export type Listing = {
   name: string;
   category: string;
   area: string;
+  place?: string;
+  isBusinessListing?: boolean;
   priceRange: PriceRange;
   interestTags: string[];
   status: ListingStatus;
@@ -42,6 +44,9 @@ function isListing(item: unknown): item is StoredListing {
     typeof record.name === "string" &&
     typeof record.category === "string" &&
     typeof record.area === "string" &&
+    (record.place === undefined || typeof record.place === "string") &&
+    (record.isBusinessListing === undefined ||
+      typeof record.isBusinessListing === "boolean") &&
     (record.priceRange === "₹" ||
       record.priceRange === "₹₹" ||
       record.priceRange === "₹₹₹") &&
@@ -145,6 +150,8 @@ export function addListing(input: NewListingInput): Listing {
     name: input.name,
     category: input.category,
     area: input.area,
+    place: input.place,
+    isBusinessListing: input.isBusinessListing,
     priceRange: input.priceRange,
     interestTags: [...input.interestTags],
     status: input.status,

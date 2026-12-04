@@ -14,6 +14,8 @@ import {
 import { Navbar } from "@/components/ui/navbar";
 import { Footer } from "@/components/ui/footer";
 import { useAuth } from "@/providers/AuthProvider";
+import { getAllListings, type Listing } from "@/lib/listings";
+import { useBusiness } from "@/providers/BusinessProvider";
 import {
   type Trip,
   getSavedTrips,
@@ -41,7 +43,9 @@ function countStops(trip: Trip): number {
 
 export default function TripsPage() {
   const { user } = useAuth();
+  const { businesses, isLoading: businessesLoading } = useBusiness();
   const [trips, setTrips] = useState<Trip[]>([]);
+  const [listings, setListings] = useState<Listing[]>([]);
   const [isReady, setIsReady] = useState(false);
 
   useEffect(() => {
@@ -51,15 +55,19 @@ export default function TripsPage() {
     });
   }, []);
 
+  useEffect(() => {
+    queueMicrotask(() => setListings(getAllListings(businesses)));
+  }, [businesses]);
+
   function handleDelete(tripId: string) {
     deleteSavedTrip(tripId);
     setTrips(getSavedTrips());
   }
 
-  if (!isReady) {
+  if (!isReady || businessesLoading) {
     return (
-      <div className="flex min-h-screen flex-col bg-cream text-foreground">
-        <Navbar />
+      <div className="flex min-h-screen flex-col bg-cream pb-24 text-foreground sm:pb-0">
+        <Navbar showEmergency />
         <main className="flex flex-1 items-center justify-center p-8">
           <p className="font-serif text-xl font-medium text-teal-navy">
             Loading your trips...
@@ -71,8 +79,8 @@ export default function TripsPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-cream text-foreground">
-      <Navbar />
+    <div className="flex min-h-screen flex-col bg-cream pb-24 text-foreground sm:pb-0">
+      <Navbar showEmergency />
 
       <main className="avero-gradient flex-1 pb-16 pt-8 sm:pb-24 sm:pt-12">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -127,7 +135,7 @@ export default function TripsPage() {
             /* Trip Cards Grid */
             <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
               {trips.map((trip) => {
-                const estimatedCost = estimateTripCost(trip);
+                const estimatedCost = estimateTripCost(trip, listings);
                 const budgetRatio =
                   trip.budget > 0 ? estimatedCost / trip.budget : 0;
                 const budgetPercentage = Math.min(

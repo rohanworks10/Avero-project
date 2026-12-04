@@ -1,6 +1,4 @@
 import {
-  getLiveListingsFromStore,
-  getListingByIdFromStore,
   addListing,
   updateStatus,
   getAllListings as getStoreAllListings,
@@ -9,6 +7,8 @@ import {
   type PriceRange,
   type NewListingInput,
 } from "./listings-store";
+import type { Business } from "@/lib/businessTypes";
+import { getBusinessSnapshot } from "@/lib/business-snapshot";
 import { getInterestById } from "@/data/interests";
 import {
   DESTINATIONS,
@@ -66,12 +66,97 @@ function placeToListing(place: Place): Listing {
     name: place.name,
     category: place.category,
     area: place.area,
+    place: place.destination,
     priceRange,
     interestTags: [...place.interests],
     status: place.verified ? "verified" : "pending",
     description: place.shortDescription,
     avgCost: place.avgCost,
     shortDescription: place.shortDescription,
+    walkMinutes: 10,
+  };
+}
+
+const BUSINESS_CATEGORIES = ["restaurant", "hotel", "shop", "guide"] as const;
+const BUSINESS_PRICE_RANGES = ["budget", "mid", "premium"] as const;
+
+function isTravellerBusiness(value: unknown): value is Business {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.id === "string" &&
+    record.id.trim().length > 0 &&
+    typeof record.ownerEmail === "string" &&
+    record.ownerEmail.trim().length > 0 &&
+    typeof record.ownerName === "string" &&
+    record.ownerName.trim().length > 0 &&
+    typeof record.name === "string" &&
+    record.name.trim().length > 0 &&
+    typeof record.phone === "string" &&
+    record.phone.trim().length > 0 &&
+    BUSINESS_CATEGORIES.includes(
+      record.category as (typeof BUSINESS_CATEGORIES)[number]
+    ) &&
+    typeof record.area === "string" &&
+    record.area.trim().length > 0 &&
+    Array.isArray(record.interestTags) &&
+    record.interestTags.length > 0 &&
+    record.interestTags.every((tag) => typeof tag === "string") &&
+    record.status === "verified"
+  );
+}
+
+function resolveBusinessPlace(business: Business): string | undefined {
+  if (typeof business.place === "string" && business.place.trim()) {
+    return resolveDestinationName(business.place) ?? undefined;
+  }
+  const normalizedArea = business.area.toLowerCase();
+  return DESTINATIONS.find((destination) =>
+    normalizedArea.includes(destination.toLowerCase())
+  );
+}
+
+function businessToListing(business: Business, id = `biz-${business.id}`): Listing {
+  const priceRange: PriceRange =
+    business.priceRange === "mid"
+      ? "₹₹"
+      : business.priceRange === "premium"
+        ? "₹₹₹"
+        : "₹";
+  const category: Record<Business["category"], string> = {
+    restaurant: "Restaurant",
+    hotel: "Hotel",
+    shop: "Shopping",
+    guide: "Guide",
+  };
+  const averageCost: Record<(typeof BUSINESS_PRICE_RANGES)[number], number> = {
+    budget: 500,
+    mid: 1500,
+    premium: 3500,
+  };
+  const description =
+    typeof business.description === "string" && business.description.trim()
+      ? business.description.trim()
+      : "A verified local business.";
+
+  return {
+    id,
+    name: business.name.trim(),
+    category: category[business.category],
+    area: business.area.trim(),
+    place: resolveBusinessPlace(business),
+    isBusinessListing: true,
+    priceRange,
+    interestTags: business.interestTags.filter(Boolean),
+    status: "verified",
+    description,
+    avgCost:
+      BUSINESS_PRICE_RANGES.includes(
+        business.priceRange as (typeof BUSINESS_PRICE_RANGES)[number]
+      )
+        ? averageCost[business.priceRange as (typeof BUSINESS_PRICE_RANGES)[number]]
+        : 500,
+    shortDescription: description,
     walkMinutes: 10,
   };
 }
@@ -91,7 +176,8 @@ export function resolveDestinationName(input: string): string | null {
  * Checks whether a listing belongs to a given trip destination name.
  */
 export function doesListingMatchPlace(
-  listing: Pick<Listing, "id" | "area">,
+  listing: Pick<Listing, "id" | "area"> &
+    Partial<Pick<Listing, "place" | "isBusinessListing">>,
   placeName: string
 ): boolean {
   const normPlace = (placeName || "").split(",")[0].trim().toLowerCase();
@@ -101,6 +187,11 @@ export function doesListingMatchPlace(
   if (placeEntry) {
     return placeEntry.destination.trim().toLowerCase() === normPlace;
   }
+
+  if (listing.place) {
+    return listing.place.trim().toLowerCase() === normPlace;
+  }
+  if (listing.isBusinessListing) return false;
 
   // Match comma-separated area tokens (e.g. "Fort Area, Belagavi" -> ["fort area", "belagavi"])
   const areaTokens = listing.area
@@ -116,9 +207,11 @@ export function doesListingMatchPlace(
 }
 
 /**
- * Returns all listings from the local store plus all curated places across destinations.
+ * Returns stored and curated listings plus structurally valid verified businesses.
  */
-export function getAllListings(): Listing[] {
+export function getAllListings(
+  businesses: readonly unknown[] = getBusinessSnapshot()
+): Listing[] {
   const storeListings = getStoreAllListings();
   const seen = new Set(storeListings.map((l) => l.id));
   const combined: Listing[] = [...storeListings];
@@ -129,35 +222,40 @@ export function getAllListings(): Listing[] {
       combined.push(placeToListing(place));
     }
   }
-  return combined;
-}
-
-/**
- * Returns all live/verified listings from both the store and places-data.
- */
-export function getLiveListings(): Listing[] {
-  const storeLive = getLiveListingsFromStore();
-  const seen = new Set(storeLive.map((l) => l.id));
-  const combined: Listing[] = [...storeLive];
-
-  for (const place of PLACES_DATA) {
-    if (!seen.has(place.id) && place.verified) {
-      seen.add(place.id);
-      combined.push(placeToListing(place));
-    }
+  for (const value of businesses) {
+    if (!isTravellerBusiness(value)) continue;
+    let listingId = `biz-${value.id}`;
+    while (seen.has(listingId)) listingId = `${listingId}-business`;
+    const listing = businessToListing(value, listingId);
+    seen.add(listing.id);
+    combined.push(listing);
   }
   return combined;
 }
 
 /**
- * Retrieves a single listing by ID from store or curated places-data.
+ * Returns traveller-visible stored, curated, and verified business listings.
  */
-export function getListingById(id: string): Listing | null {
-  const fromStore = getListingByIdFromStore(id);
-  if (fromStore) return fromStore;
+export function getLiveListings(
+  businesses: readonly unknown[] = getBusinessSnapshot()
+): Listing[] {
+  const curatedIds = new Set(PLACES_DATA.map((place) => place.id));
+  return getAllListings(businesses).filter((listing) =>
+    listing.isBusinessListing
+      ? listing.status === "verified"
+      : listing.status === "live" ||
+        (curatedIds.has(listing.id) && listing.status === "verified")
+  );
+}
 
-  const fromPlaces = PLACES_DATA.find((p) => p.id === id);
-  return fromPlaces ? placeToListing(fromPlaces) : null;
+/**
+ * Retrieves a single listing by ID from the merged traveller listing source.
+ */
+export function getListingById(
+  id: string,
+  businesses: readonly unknown[] = getBusinessSnapshot()
+): Listing | null {
+  return getAllListings(businesses).find((listing) => listing.id === id) ?? null;
 }
 
 /**
@@ -181,7 +279,7 @@ function isPriceWithinBudget(priceRange: PriceRange, budget: number): boolean {
  * Ranks verified businesses near an itinerary stop by interests, area, and budget.
  */
 export function getNearbyLocals(
-  stop: Pick<Listing, "id" | "area">,
+  stop: Pick<Listing, "id" | "area"> & Partial<Pick<Listing, "place">>,
   preferences: NearbyLocalPreferences,
   listings: Listing[],
   limit = 3
@@ -196,6 +294,7 @@ export function getNearbyLocals(
 
   const stopPlace =
     PLACES_DATA.find((p) => p.id === stop.id)?.destination ??
+    stop.place ??
     (stop.area.split(",").pop()?.trim() || stop.area);
 
   const sameCityListings = listings.filter(
@@ -208,7 +307,11 @@ export function getNearbyLocals(
     sameCityListings.length > 0
       ? sameCityListings
       : listings.filter(
-          (listing) => listing.id !== stop.id && listing.status !== "pending"
+          (listing) =>
+            listing.id !== stop.id &&
+            listing.status !== "pending" &&
+            (!listing.isBusinessListing ||
+              doesListingMatchPlace(listing, stopPlace))
         );
 
   return pool
@@ -260,10 +363,19 @@ export function matchListings(
   interests: string[],
   budget: number,
   pace: string = "balanced",
-  destinationFilter?: string
+  destinationFilter?: string,
+  listings?: Listing[]
 ): ScoredListing[] {
   void pace;
-  const allLive = getLiveListings();
+  const curatedIds = new Set(PLACES_DATA.map((place) => place.id));
+  const allLive = listings
+    ? listings.filter((listing) =>
+        listing.isBusinessListing
+          ? listing.status === "verified"
+          : listing.status === "live" ||
+            (curatedIds.has(listing.id) && listing.status === "verified")
+      )
+    : getLiveListings();
   const inPlace = destinationFilter
     ? allLive.filter((item) => doesListingMatchPlace(item, destinationFilter))
     : allLive;
@@ -391,11 +503,18 @@ export function buildPlaceItinerary(
   daysCount: number,
   interests: string[],
   budgetShare: number,
-  pace: string = "balanced"
+  pace: string = "balanced",
+  listings?: Listing[]
 ): PlaceMatchPlan {
   const totalDays = Math.max(1, Math.round(daysCount || 1));
   const stopsPerDay = getStopsPerDay(pace);
-  const scored = matchListings(interests, budgetShare, pace, destinationName);
+  const scored = matchListings(
+    interests,
+    budgetShare,
+    pace,
+    destinationName,
+    listings
+  );
 
   const interestMatchedCount = scored.filter((item) => item.score > 0).length;
   const neededStops = totalDays * stopsPerDay;

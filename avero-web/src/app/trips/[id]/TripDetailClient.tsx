@@ -16,8 +16,10 @@ import {
 import { Navbar } from "@/components/ui/navbar";
 import { Footer } from "@/components/ui/footer";
 import { useAuth } from "@/providers/AuthProvider";
-import { getListingById } from "@/lib/listings";
+import { VerifiedBusinessBadge } from "@/components/ui/VerifiedBusinessBadge";
+import { getAllListings, type Listing } from "@/lib/listings";
 import { getInterestById } from "@/data/interests";
+import { useBusiness } from "@/providers/BusinessProvider";
 import {
   type Trip,
   type TripSlot,
@@ -65,12 +67,18 @@ export default function TripDetailClient() {
   const params = useParams();
   const router = useRouter();
   const { user } = useAuth();
+  const { businesses, isLoading: businessesLoading } = useBusiness();
 
   const id = typeof params.id === "string" ? params.id : "";
 
   const [trip, setTrip] = useState<Trip | null>(null);
+  const [listings, setListings] = useState<Listing[]>([]);
   const [isReady, setIsReady] = useState(false);
   const [selectedDayIndex, setSelectedDayIndex] = useState(0);
+
+  useEffect(() => {
+    queueMicrotask(() => setListings(getAllListings(businesses)));
+  }, [businesses]);
 
   useEffect(() => {
     if (!id) {
@@ -84,10 +92,10 @@ export default function TripDetailClient() {
     });
   }, [id]);
 
-  if (!isReady) {
+  if (!isReady || businessesLoading) {
     return (
-      <div className="flex min-h-screen flex-col bg-cream text-foreground">
-        <Navbar />
+      <div className="flex min-h-screen flex-col bg-cream pb-24 text-foreground sm:pb-0">
+        <Navbar showEmergency />
         <main className="flex flex-1 items-center justify-center p-8">
           <p className="font-serif text-xl font-medium text-teal-navy">
             Loading trip...
@@ -100,8 +108,8 @@ export default function TripDetailClient() {
 
   if (!trip) {
     return (
-      <div className="flex min-h-screen flex-col bg-cream text-foreground">
-        <Navbar />
+      <div className="flex min-h-screen flex-col bg-cream pb-24 text-foreground sm:pb-0">
+        <Navbar showEmergency />
         <main className="flex flex-1 items-center justify-center p-8">
           <div className="flex flex-col items-center gap-4 text-center">
             <div className="flex size-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
@@ -126,7 +134,7 @@ export default function TripDetailClient() {
     );
   }
 
-  const estimatedCost = estimateTripCost(trip);
+  const estimatedCost = estimateTripCost(trip, listings);
   const budgetRatio = trip.budget > 0 ? estimatedCost / trip.budget : 0;
   const budgetPercentage = Math.round(budgetRatio * 100);
   const isOverBudget = budgetPercentage > 100;
@@ -142,8 +150,8 @@ export default function TripDetailClient() {
   const currentDay = trip.days[selectedDayIndex] || trip.days[0];
 
   return (
-    <div className="flex min-h-screen flex-col bg-cream text-foreground">
-      <Navbar />
+    <div className="flex min-h-screen flex-col bg-cream pb-24 text-foreground sm:pb-0">
+      <Navbar showEmergency />
 
       <main className="avero-gradient flex-1 pb-16 pt-8 sm:pb-24 sm:pt-12">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -242,8 +250,15 @@ export default function TripDetailClient() {
                     currentDay?.[item.slot as keyof typeof currentDay] ?? null;
                   const listing =
                     typeof listingId === "string" && listingId
-                      ? getListingById(listingId)
+                      ? listings.find((item) => item.id === listingId) ?? null
                       : null;
+                  const addedListings = (currentDay?.addedStores?.[item.slot] ?? [])
+                    .map(
+                      (addedId) =>
+                        listings.find((candidate) => candidate.id === addedId) ??
+                        null
+                    )
+                    .filter((candidate): candidate is Listing => candidate !== null);
 
                   return (
                     <div
@@ -277,6 +292,9 @@ export default function TripDetailClient() {
                                 <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-semibold text-primary">
                                   {listing.priceRange}
                                 </span>
+                                {listing.isBusinessListing && (
+                                  <VerifiedBusinessBadge />
+                                )}
                               </div>
                               <p className="mt-1 text-xs text-muted-foreground">
                                 {listing.category} • {listing.area}
@@ -321,6 +339,32 @@ export default function TripDetailClient() {
                             Open slot for relaxation, spontaneous café visits,
                             or roaming the town.
                           </p>
+                        </div>
+                      )}
+
+                      {addedListings.length > 0 && (
+                        <div className="mt-4 space-y-2 border-t border-border/50 pt-3">
+                          <p className="text-xs font-semibold text-teal-navy">
+                            Added to this stop
+                          </p>
+                          {addedListings.map((addedListing) => (
+                            <div
+                              key={addedListing.id}
+                              className="rounded-xl bg-secondary/60 px-3 py-2"
+                            >
+                              <p className="font-medium text-foreground">
+                                {addedListing.name}
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                {addedListing.category} • {addedListing.area}
+                              </p>
+                              {addedListing.isBusinessListing && (
+                                <div className="mt-1.5">
+                                  <VerifiedBusinessBadge />
+                                </div>
+                              )}
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>

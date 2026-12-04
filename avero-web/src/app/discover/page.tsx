@@ -27,8 +27,15 @@ import {
 } from "lucide-react";
 import { Navbar } from "@/components/ui/navbar";
 import { Footer } from "@/components/ui/footer";
+import { VerifiedBusinessBadge } from "@/components/ui/VerifiedBusinessBadge";
 import { useWizard } from "@/providers/WizardProvider";
+import { useBusiness } from "@/providers/BusinessProvider";
 import { interests, getInterestById } from "@/data/interests";
+import {
+  doesListingMatchPlace,
+  getAllListings,
+  type Listing,
+} from "@/lib/listings";
 import {
   getCurrentTrip,
   addListingToTrip,
@@ -37,10 +44,8 @@ import {
 import {
   DESTINATIONS,
   destinations,
-  getPlacesByDestination,
-  searchPlaces,
+  PLACES_DATA,
   type Destination,
-  type Place,
 } from "@/lib/places-data";
 
 // ─── constants ──────────────────────────────────────────────────────────────
@@ -62,6 +67,33 @@ const INTEREST_ICON_MAP: Record<
 const PRICE_LEVELS = [1, 2, 3] as const;
 type PriceLevel = (typeof PRICE_LEVELS)[number];
 const PRICE_LABEL: Record<PriceLevel, string> = { 1: "₹", 2: "₹₹", 3: "₹₹₹" };
+
+type DiscoverListing = Listing & {
+  priceLevel: PriceLevel;
+  interests: string[];
+  verified: boolean;
+  duration: string;
+  openingHours: string;
+  bestTime: string;
+};
+
+function toDiscoverListing(listing: Listing): DiscoverListing {
+  const place = PLACES_DATA.find((item) => item.id === listing.id);
+  return {
+    ...listing,
+    priceLevel:
+      listing.priceRange === "₹"
+        ? 1
+        : listing.priceRange === "₹₹"
+          ? 2
+          : 3,
+    interests: listing.interestTags,
+    verified: listing.status === "live" || listing.status === "verified",
+    duration: place?.duration ?? "Varies",
+    openingHours: place?.openingHours ?? "Check with the business",
+    bestTime: place?.bestTime ?? "Anytime",
+  };
+}
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -194,11 +226,11 @@ function PlaceCard({
   onAdd,
   onDetails,
 }: {
-  place: Place;
+  place: DiscoverListing;
   isAdded: boolean;
   hasTrip: boolean;
-  onAdd: (p: Place) => void;
-  onDetails: (p: Place) => void;
+  onAdd: (p: DiscoverListing) => void;
+  onDetails: (p: DiscoverListing) => void;
 }) {
   return (
     <motion.div
@@ -213,7 +245,9 @@ function PlaceCard({
         <span className="rounded-full bg-secondary px-3 py-0.5 text-xs font-semibold text-teal-navy">
           {place.category}
         </span>
-        {place.verified && (
+        {place.isBusinessListing ? (
+          <VerifiedBusinessBadge />
+        ) : place.verified && (
           <span className="inline-flex items-center gap-1 rounded-full bg-green-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-green-700">
             <CheckCircle2 className="size-3" />
             Verified
@@ -285,6 +319,15 @@ function PlaceCard({
             Added ✓ · View Itinerary
             <ArrowRight className="size-3.5" />
           </Link>
+        ) : place.isBusinessListing && !place.place ? (
+          <button
+            type="button"
+            disabled
+            className="inline-flex flex-1 items-center justify-center rounded-full bg-secondary px-5 py-2 text-sm font-semibold text-muted-foreground"
+            title="A town/place is required before this business can be added to a trip."
+          >
+            Place not set
+          </button>
         ) : (
           <button
             type="button"
@@ -317,10 +360,10 @@ function DetailModal({
   onAdd,
   onClose,
 }: {
-  place: Place;
+  place: DiscoverListing;
   isAdded: boolean;
   hasTrip: boolean;
-  onAdd: (p: Place) => void;
+  onAdd: (p: DiscoverListing) => void;
   onClose: () => void;
 }) {
   return (
@@ -351,7 +394,9 @@ function DetailModal({
             <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-bold text-primary">
               {PRICE_LABEL[place.priceLevel]}
             </span>
-            {place.verified && (
+            {place.isBusinessListing ? (
+              <VerifiedBusinessBadge />
+            ) : place.verified && (
               <span className="inline-flex items-center gap-1 rounded-full bg-green-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-green-700">
                 <CheckCircle2 className="size-3" />
                 Verified
@@ -472,6 +517,15 @@ function DetailModal({
               View Itinerary
               <ArrowRight className="size-3.5" />
             </Link>
+          ) : place.isBusinessListing && !place.place ? (
+            <button
+              type="button"
+              disabled
+              className="inline-flex items-center justify-center rounded-full bg-secondary px-5 py-2 text-sm font-semibold text-muted-foreground"
+              title="A town/place is required before this business can be added to a trip."
+            >
+              Place not set
+            </button>
           ) : (
             <button
               type="button"
@@ -493,6 +547,7 @@ function DetailModal({
 function DiscoverInner() {
   const searchParams = useSearchParams();
   const { data: wizardData } = useWizard();
+  const { businesses } = useBusiness();
 
   // Parse URL params for slot-based adding (from itinerary → discover flow)
   const dayParam = useMemo(() => {
@@ -532,7 +587,12 @@ function DiscoverInner() {
   // ── UI state ──
   const [hasTrip, setHasTrip] = useState(false);
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
-  const [detailPlace, setDetailPlace] = useState<Place | null>(null);
+  const [detailPlace, setDetailPlace] = useState<DiscoverListing | null>(null);
+  const [allListings, setAllListings] = useState<Listing[]>([]);
+
+  useEffect(() => {
+    queueMicrotask(() => setAllListings(getAllListings(businesses)));
+  }, [businesses]);
 
   // Check for active trip on mount (and when dest changes to re-check)
   useEffect(() => {
@@ -550,32 +610,45 @@ function DiscoverInner() {
 
   // ── filtered + sorted places ──
   const filtered = useMemo(() => {
-    // Start from destination-scoped places; use searchPlaces when query given
-    let result: Place[] = search.trim()
-      ? searchPlaces(selectedDest, search.trim())
-      : getPlacesByDestination(selectedDest);
+    let result = allListings.filter(
+      (listing) =>
+        (listing.status === "live" ||
+          listing.status === "verified") &&
+        (doesListingMatchPlace(listing, selectedDest) ||
+          (listing.isBusinessListing && !listing.place))
+    );
+
+    if (search.trim()) {
+      const query = search.trim().toLowerCase();
+      result = result.filter((listing) =>
+        [listing.name, listing.category, listing.area, listing.description]
+          .join(" ")
+          .toLowerCase()
+          .includes(query)
+      );
+    }
 
     // Interest filter
     if (selectedInterests.length > 0) {
-      result = result.filter((p) =>
-        p.interests.some((tag) => selectedInterests.includes(tag))
+      result = result.filter((listing) =>
+        listing.interestTags.some((tag) => selectedInterests.includes(tag))
       );
     }
 
     // Price level filter
     if (selectedPriceLevels.length > 0) {
-      result = result.filter((p) =>
-        selectedPriceLevels.includes(p.priceLevel)
+      result = result.filter((listing) =>
+        selectedPriceLevels.includes(toDiscoverListing(listing).priceLevel)
       );
     }
 
     // Sort
     if (sortBy === "best") {
       result = result.slice().sort((a, b) => {
-        const aCount = a.interests.filter((t) =>
+        const aCount = a.interestTags.filter((t) =>
           wizardData.interests.includes(t)
         ).length;
-        const bCount = b.interests.filter((t) =>
+        const bCount = b.interestTags.filter((t) =>
           wizardData.interests.includes(t)
         ).length;
         return bCount - aCount;
@@ -586,8 +659,9 @@ function DiscoverInner() {
       result = result.slice().sort((a, b) => b.avgCost - a.avgCost);
     }
 
-    return result;
+    return result.map(toDiscoverListing);
   }, [
+    allListings,
     selectedDest,
     search,
     selectedInterests,
@@ -616,7 +690,8 @@ function DiscoverInner() {
     );
   }
 
-  function handleAddToTrip(place: Place) {
+  function handleAddToTrip(place: DiscoverListing) {
+    if (place.isBusinessListing && !place.place) return;
     const trip = getCurrentTrip();
     if (!trip) {
       setHasTrip(false);
@@ -631,7 +706,12 @@ function DiscoverInner() {
       return;
     }
 
-    const updatedTrip = addListingToTrip(place.id, dayParam, slotParam);
+    const updatedTrip = addListingToTrip(
+      place.id,
+      dayParam,
+      slotParam,
+      allListings
+    );
     if (!updatedTrip) {
       setHasTrip(false);
       return;
@@ -640,7 +720,7 @@ function DiscoverInner() {
     setAddedIds((prev) => new Set([...prev, place.id]));
   }
 
-  function handleAddFromModal(place: Place) {
+  function handleAddFromModal(place: DiscoverListing) {
     handleAddToTrip(place);
     setDetailPlace(null);
   }
@@ -668,8 +748,8 @@ function DiscoverInner() {
 
   // ── render ──
   return (
-    <div className="flex min-h-screen flex-col bg-cream text-foreground">
-      <Navbar />
+    <div className="flex min-h-screen flex-col bg-cream pb-24 text-foreground sm:pb-0">
+      <Navbar showEmergency />
 
       <main className="avero-gradient flex-1 pb-16 pt-8 sm:pb-24 sm:pt-12">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -902,8 +982,8 @@ export default function DiscoverPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen flex-col bg-cream text-foreground">
-          <Navbar />
+        <div className="flex min-h-screen flex-col bg-cream pb-24 text-foreground sm:pb-0">
+          <Navbar showEmergency />
           <main className="flex flex-1 items-center justify-center p-8">
             <div className="flex flex-col items-center gap-3 text-center">
               <div className="flex size-12 items-center justify-center rounded-2xl bg-teal-navy text-primary-foreground">

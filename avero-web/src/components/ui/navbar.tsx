@@ -4,8 +4,13 @@ import { useState } from "react";
 import Link from "next/link";
 import { Menu, X } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
+import { EmergencyHelp } from "@/components/emergency/EmergencyHelp";
 
-export function Navbar() {
+export function Navbar({
+  showEmergency = false,
+}: {
+  showEmergency?: boolean;
+}) {
   const { user, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -106,6 +111,8 @@ export function Navbar() {
             </>
           )}
         </div>
+
+        {showEmergency && <EmergencyHelp />}
 
         {/* Mobile Menu Button */}
         <button

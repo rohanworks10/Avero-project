@@ -1,4 +1,5 @@
 import type { NearbyLocal } from "@/lib/listings";
+import { VerifiedBusinessBadge } from "@/components/ui/VerifiedBusinessBadge";
 
 type LocalCardProps = {
   local: NearbyLocal;
@@ -58,7 +59,9 @@ export function LocalCard({ local, isAdded, onAdd }: LocalCardProps) {
         </div>
 
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber/20 px-2 py-1 text-[10px] font-semibold text-teal-navy">
+          {local.isBusinessListing && <VerifiedBusinessBadge />}
+          {!local.isBusinessListing && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber/20 px-2 py-1 text-[10px] font-semibold text-teal-navy">
             <svg
               aria-hidden="true"
               viewBox="0 0 16 16"
@@ -78,7 +81,8 @@ export function LocalCard({ local, isAdded, onAdd }: LocalCardProps) {
               />
             </svg>
             Verified
-          </span>
+            </span>
+          )}
           <span className="rounded-full bg-terracotta/10 px-2 py-1 text-[10px] font-bold text-terracotta">
             {local.matchPercent}% match
           </span>

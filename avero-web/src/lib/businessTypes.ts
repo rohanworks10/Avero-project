@@ -22,6 +22,7 @@ export type Business = {
   phone: string;
   category: BusinessCategory;
   area: string;
+  place?: string;
   address: string;
   priceRange: BusinessPriceRange;
   interestTags: string[];

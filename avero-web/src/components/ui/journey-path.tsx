@@ -20,7 +20,13 @@ import {
   Utensils,
   X,
 } from "lucide-react";
-import { getAllListings, getListingById, type Listing, type PriceRange } from "@/lib/listings";
+import {
+  doesListingMatchPlace,
+  getAllListings,
+  type Listing,
+  type PriceRange,
+} from "@/lib/listings";
+import { VerifiedBusinessBadge } from "@/components/ui/VerifiedBusinessBadge";
 import type { Trip, TripSlot } from "@/lib/trips-store";
 
 export type JourneySlotItem = {
@@ -37,6 +43,7 @@ export type JourneyPathProps = {
   date: string;
   slots: JourneySlotItem[];
   trip: Trip;
+  listings: Listing[];
   onSelectListing: (listing: Listing) => void;
   onAddListing?: (listingId: string, dayNumber: number, slot: TripSlot) => void;
   onAddStore?: (storeId: string, dayNumber: number, slot: TripSlot) => void;
@@ -73,17 +80,17 @@ export function getNearbyListings(
   stopListing: Listing,
   destination: string,
   dayMainStopIds: Set<string>,
-  allDayAddedStoreIds: Set<string>
+  allDayAddedStoreIds: Set<string>,
+  listings: Listing[] = getAllListings()
 ): Listing[] {
-  const destLower = (destination || "").toLowerCase().trim();
-  const availableListings = getAllListings().filter((l) => l.status !== "pending");
+  const availableListings = listings.filter((l) => l.status !== "pending");
 
   // Candidates: from destination, not current stop, not main stop of today, not already added
   let candidates = availableListings.filter((l) => {
     if (l.id === stopListing.id) return false;
     if (dayMainStopIds.has(l.id)) return false;
     if (allDayAddedStoreIds.has(l.id)) return false;
-    if (destLower && !l.area.toLowerCase().includes(destLower) && !destLower.includes("belagavi")) {
+    if (!doesListingMatchPlace(l, destination)) {
       return false;
     }
     return true;
@@ -92,7 +99,11 @@ export function getNearbyListings(
   // Fallback to any available listings not already in day if destination filter was too strict
   if (candidates.length === 0) {
     candidates = availableListings.filter(
-      (l) => l.id !== stopListing.id && !dayMainStopIds.has(l.id) && !allDayAddedStoreIds.has(l.id)
+      (l) =>
+        l.id !== stopListing.id &&
+        !dayMainStopIds.has(l.id) &&
+        !allDayAddedStoreIds.has(l.id) &&
+        (!l.isBusinessListing || doesListingMatchPlace(l, destination))
     );
   }
 
@@ -195,21 +206,23 @@ export function JourneyPath({
   dayNumber,
   slots,
   trip,
+  listings,
   onSelectListing,
   onAddStore,
   onRemoveStore,
 }: JourneyPathProps) {
-  const destination = trip.destination ? trip.destination.split(",")[0].trim() : "Belagavi";
+  const destination =
+    trip.days.find((day) => day.dayNumber === dayNumber)?.destination ??
+    (trip.destination ? trip.destination.split(",")[0].trim() : "Belagavi");
 
   // Destination stores for Browse modal
   const destinationStores = useMemo(() => {
-    const destLower = destination.toLowerCase();
-    const all = getAllListings().filter((l) => l.status !== "pending");
-    const filtered = all.filter(
-      (l) => l.area.toLowerCase().includes(destLower) || destLower.includes("belagavi")
+    return listings.filter(
+      (listing) =>
+        listing.status !== "pending" &&
+        doesListingMatchPlace(listing, destination)
     );
-    return filtered.length > 0 ? filtered : all;
-  }, [destination]);
+  }, [destination, listings]);
 
   // Categories for filter chips in Browse modal
   const categories = useMemo(() => {
@@ -270,10 +283,16 @@ export function JourneyPath({
   const dayMainStopIds = useMemo(() => {
     return new Set(
       slots
-        .map((s) => s.stop?.id ?? (s.listingId ? getListingById(s.listingId)?.id : null))
+        .map(
+          (s) =>
+            s.stop?.id ??
+            (s.listingId
+              ? listings.find((listing) => listing.id === s.listingId)?.id
+              : null)
+        )
         .filter((id): id is string => Boolean(id))
     );
-  }, [slots]);
+  }, [listings, slots]);
 
   const handleAddStore = (slot: TripSlot, storeId: string) => {
     // Prevent duplicate: a store can only be added once per day
@@ -301,11 +320,15 @@ export function JourneyPath({
   const resolvedSlots: ResolvedStopItem[] = useMemo(() => {
     let stopCount = 0;
     return slots.map((item) => {
-      const listing = item.stop ?? (item.listingId ? getListingById(item.listingId) : null);
+      const listing =
+        item.stop ??
+        (item.listingId
+          ? listings.find((candidate) => candidate.id === item.listingId) ?? null
+          : null);
       const stopNumber = listing ? ++stopCount : null;
       const storeIds = addedStoresBySlot[item.slot] || [];
       const addedStoreListings = storeIds
-        .map((id) => getListingById(id))
+        .map((id) => listings.find((candidate) => candidate.id === id) ?? null)
         .filter((l): l is Listing => Boolean(l));
 
       return {
@@ -316,7 +339,7 @@ export function JourneyPath({
         addedStores: addedStoreListings,
       };
     });
-  }, [slots, addedStoresBySlot]);
+  }, [slots, addedStoresBySlot, listings]);
 
   // Budget calculations: Budget total = main stops + added stores
   const mainStopsCost = useMemo(() => {
@@ -363,7 +386,8 @@ export function JourneyPath({
       listing,
       destination,
       dayMainStopIds,
-      allDayAddedStoreIds
+      allDayAddedStoreIds,
+      listings
     );
 
     const stopTotalCost =
@@ -393,6 +417,11 @@ export function JourneyPath({
           <p className="text-xs text-muted-foreground">
             {listing.category} • {listing.area}
           </p>
+          {listing.isBusinessListing && (
+            <div className="mt-1.5">
+              <VerifiedBusinessBadge />
+            </div>
+          )}
         </button>
 
         <div className="mt-2.5 flex items-center justify-between text-xs">
@@ -436,6 +465,11 @@ export function JourneyPath({
                       {store.category} • {store.priceRange} • ₹
                       {store.avgCost.toLocaleString("en-IN")} avg / person
                     </p>
+                    {store.isBusinessListing && (
+                      <div className="mt-1">
+                        <VerifiedBusinessBadge />
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -488,10 +522,20 @@ export function JourneyPath({
                     <p className="truncate font-medium text-foreground">
                       {store.name}
                     </p>
+                    {store.isBusinessListing && (
+                      <div className="mt-1">
+                        <VerifiedBusinessBadge />
+                      </div>
+                    )}
                     <p className="text-[10px] text-muted-foreground">
                       {store.category} • {store.priceRange} • ₹
                       {store.avgCost.toLocaleString("en-IN")}
                     </p>
+                    {store.isBusinessListing && (
+                      <div className="mt-1">
+                        <VerifiedBusinessBadge />
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -903,6 +947,9 @@ export function JourneyPath({
                             <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
                               {store.priceRange}
                             </span>
+                            {store.isBusinessListing && (
+                              <VerifiedBusinessBadge />
+                            )}
                           </div>
 
                           <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">

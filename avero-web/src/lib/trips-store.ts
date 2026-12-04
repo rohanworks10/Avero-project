@@ -1,9 +1,11 @@
 import {
+  getAllListings,
   getListingById,
   buildPlaceItinerary,
   doesListingMatchPlace,
   resolveDestinationName,
 } from "./listings";
+import type { Listing } from "./listings";
 import type { DestinationStop, WizardData } from "@/providers/WizardProvider";
 
 export type TripSlot = "morning" | "afternoon" | "evening";
@@ -286,7 +288,10 @@ export function getSavedTrips(): Trip[] {
   return [];
 }
 
-export function createTripFromWizard(wizardState: WizardData): Trip {
+export function createTripFromWizard(
+  wizardState: WizardData,
+  listings: Listing[] = getAllListings()
+): Trip {
   const totalDayCount = calculateDaysCount(
     wizardState.startDate,
     wizardState.endDate
@@ -334,7 +339,8 @@ export function createTripFromWizard(wizardState: WizardData): Trip {
       stop.days,
       wizardState.interests,
       budgetShare,
-      pace
+      pace,
+      listings
     );
 
     const startDay = runningDayNumber;
@@ -456,7 +462,8 @@ export type AddListingResult = {
 export function addListingToTripWithResult(
   listingId: string,
   dayNumber?: number,
-  slot?: TripSlot
+  slot?: TripSlot,
+  listings?: Listing[]
 ): AddListingResult {
   const current = getCurrentTrip();
   if (!current) {
@@ -482,23 +489,33 @@ export function addListingToTripWithResult(
 
   let addedDayNumber: number | undefined;
   let matchedPlace: string | undefined;
+  const listing =
+    listings?.find((item) => item.id === listingId) ??
+    getListingById(listingId);
+  if (!listing) {
+    return {
+      trip: null,
+      error: "Could not find this place listing.",
+    };
+  }
 
   if (typeof dayNumber === "number" && slot) {
     const targetDay = updatedDays.find((d) => d.dayNumber === dayNumber);
     if (targetDay) {
+      if (
+        targetDay.destination &&
+        !doesListingMatchPlace(listing, targetDay.destination)
+      ) {
+        return {
+          trip: null,
+          error: `"${listing.name}" does not match ${targetDay.destination}.`,
+        };
+      }
       targetDay[slot] = listingId;
       addedDayNumber = targetDay.dayNumber;
       matchedPlace = targetDay.destination;
     }
   } else {
-    const listing = getListingById(listingId);
-    if (!listing) {
-      return {
-        trip: null,
-        error: "Could not find this place listing.",
-      };
-    }
-
     // Match the listing to the place section in the trip
     const matchingDays = updatedDays.filter(
       (day) =>
@@ -567,9 +584,10 @@ export function addListingToTripWithResult(
 export function addListingToTrip(
   listingId: string,
   dayNumber?: number,
-  slot?: TripSlot
+  slot?: TripSlot,
+  listings?: Listing[]
 ): Trip | null {
-  return addListingToTripWithResult(listingId, dayNumber, slot).trip;
+  return addListingToTripWithResult(listingId, dayNumber, slot, listings).trip;
 }
 
 export function addLocalListingToTrip(listingId: string): Trip | null {
@@ -738,8 +756,12 @@ export function removeStoreFromStop(
   return updatedTrip;
 }
 
-export function estimateTripCost(trip: Trip): number {
+export function estimateTripCost(trip: Trip, listings?: Listing[]): number {
   if (!trip || !Array.isArray(trip.days)) return 0;
+  const findListing = (id: string) =>
+    listings
+      ? listings.find((listing) => listing.id === id) ?? null
+      : getListingById(id);
   const travellers = Math.max(1, trip.travellers || 1);
   let total = 0;
 
@@ -747,7 +769,7 @@ export function estimateTripCost(trip: Trip): number {
     const slots = [day.morning, day.afternoon, day.evening];
     for (const listingId of slots) {
       if (listingId) {
-        const listing = getListingById(listingId);
+        const listing = findListing(listingId);
         if (listing) {
           total += listing.avgCost * travellers;
         }
@@ -757,7 +779,7 @@ export function estimateTripCost(trip: Trip): number {
       for (const slotStores of Object.values(day.addedStores)) {
         if (Array.isArray(slotStores)) {
           for (const storeId of slotStores) {
-            const listing = getListingById(storeId);
+            const listing = findListing(storeId);
             if (listing) {
               total += listing.avgCost * travellers;
             }
@@ -783,7 +805,7 @@ export function estimateTripCost(trip: Trip): number {
     }
     for (const localId of trip.localListingIds) {
       if (!countedInDays.has(localId)) {
-        const listing = getListingById(localId);
+        const listing = findListing(localId);
         if (listing) {
           total += listing.avgCost * travellers;
         }

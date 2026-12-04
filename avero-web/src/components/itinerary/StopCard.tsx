@@ -1,4 +1,5 @@
 import { LocalCard } from "@/components/itinerary/LocalCard";
+import { VerifiedBusinessBadge } from "@/components/ui/VerifiedBusinessBadge";
 import type { NearbyLocal, Listing } from "@/lib/listings";
 
 type StopCardProps = {
@@ -55,6 +56,11 @@ export function StopCard({
               <p className="mt-1 text-xs text-muted-foreground">
                 {listing.category} · {listing.area}
               </p>
+              {listing.isBusinessListing && (
+                <div className="mt-2">
+                  <VerifiedBusinessBadge />
+                </div>
+              )}
             </button>
 
             <button

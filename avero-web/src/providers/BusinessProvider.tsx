@@ -14,6 +14,7 @@ import type {
   TrustReason,
   VerificationSource,
 } from "@/lib/businessTypes";
+import { setBusinessSnapshot } from "@/lib/business-snapshot";
 
 export type VerificationUpdateInput = {
   status: "pending" | "verified";
@@ -192,7 +193,10 @@ function readStoredBusinesses(): Business[] | null {
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      return parsed as Business[];
+      return parsed.filter(
+        (item): item is Business =>
+          Boolean(item) && typeof item === "object"
+      );
     }
     return null;
   } catch {
@@ -201,6 +205,7 @@ function readStoredBusinesses(): Business[] | null {
 }
 
 function writeStoredBusinesses(items: Business[]) {
+  setBusinessSnapshot(items);
   if (typeof window === "undefined" || typeof localStorage === "undefined") {
     return;
   }
@@ -216,8 +221,10 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
     const stored = readStoredBusinesses();
     queueMicrotask(() => {
       if (stored && stored.length > 0) {
+        setBusinessSnapshot(stored);
         setBusinesses(stored);
       } else {
+        setBusinessSnapshot(INITIAL_SEED_BUSINESSES);
         setBusinesses(INITIAL_SEED_BUSINESSES);
         try {
           writeStoredBusinesses(INITIAL_SEED_BUSINESSES);
@@ -234,6 +241,7 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
     const handleSync = () => {
       const stored = readStoredBusinesses();
       if (stored) {
+        setBusinessSnapshot(stored);
         setBusinesses(stored);
       }
     };
@@ -252,6 +260,7 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
   const refreshBusinesses = useCallback(() => {
     const stored = readStoredBusinesses();
     if (stored) {
+      setBusinessSnapshot(stored);
       setBusinesses(stored);
     }
   }, []);
