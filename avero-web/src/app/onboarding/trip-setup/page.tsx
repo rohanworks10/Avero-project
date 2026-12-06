@@ -34,7 +34,9 @@ import {
   useWizard,
 } from "@/providers/WizardProvider";
 import { DESTINATIONS, isValidDestination } from "@/lib/places-data";
-import { resolveDestinationName } from "@/lib/listings";
+import { getAllListings, resolveDestinationName } from "@/lib/listings";
+import { fetchVerifiedBusinessesForDestinations } from "@/lib/supabaseBusinesses";
+import { getBusinessSnapshot } from "@/lib/business-snapshot";
 import { createTripFromWizard } from "@/lib/trips-store";
 
 const interestIcons: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -354,7 +356,7 @@ export default function TripSetupWizardPage() {
     if (currentStep < 4) {
       setCurrentStep((prev) => prev + 1);
     } else {
-      handleFinalSubmit();
+      void handleFinalSubmit();
     }
   }
 
@@ -365,19 +367,32 @@ export default function TripSetupWizardPage() {
     }
   }
 
-  function handleFinalSubmit() {
+  async function handleFinalSubmit() {
     if (!validateStep(4)) return;
     setIsGenerating(true);
-    const newTrip = createTripFromWizard(data);
+
+    const destNames =
+      data.destinations && data.destinations.length > 0
+        ? data.destinations.map((d) => d.name)
+        : [data.destination];
+
+    const minDelay = new Promise((resolve) => setTimeout(resolve, 2500));
+    const verifiedBusinesses =
+      await fetchVerifiedBusinessesForDestinations(destNames);
+    const travellerListings = getAllListings(
+      verifiedBusinesses.length > 0 ? verifiedBusinesses : getBusinessSnapshot()
+    );
+
+    const newTrip = createTripFromWizard(data, travellerListings);
     console.log(
       "[avero] trip-setup: created and replaced current trip with",
       newTrip.destination,
       newTrip.days.length,
       "days"
     );
-    setTimeout(() => {
-      router.push("/trip/itinerary");
-    }, 2500);
+
+    await minDelay;
+    router.push("/trip/itinerary");
   }
 
   function toggleInterest(id: string) {

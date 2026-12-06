@@ -32,10 +32,13 @@ import { useWizard } from "@/providers/WizardProvider";
 import { useBusiness } from "@/providers/BusinessProvider";
 import { interests, getInterestById } from "@/data/interests";
 import {
+  PROMOTION_BOOST,
   doesListingMatchPlace,
   getAllListings,
   type Listing,
 } from "@/lib/listings";
+import { fetchVerifiedBusinessesForDestinations } from "@/lib/supabaseBusinesses";
+import type { Business } from "@/lib/businessTypes";
 import {
   getCurrentTrip,
   addListingToTrip,
@@ -588,11 +591,33 @@ function DiscoverInner() {
   const [hasTrip, setHasTrip] = useState(false);
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
   const [detailPlace, setDetailPlace] = useState<DiscoverListing | null>(null);
+  const [supabaseBusinesses, setSupabaseBusinesses] = useState<Business[]>([]);
   const [allListings, setAllListings] = useState<Listing[]>([]);
 
   useEffect(() => {
-    queueMicrotask(() => setAllListings(getAllListings(businesses)));
-  }, [businesses]);
+    let active = true;
+    void fetchVerifiedBusinessesForDestinations([selectedDest]).then((rows) => {
+      if (active) {
+        setSupabaseBusinesses(rows);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedDest]);
+
+  useEffect(() => {
+    const byId = new Map<string, Business>();
+    for (const item of businesses) {
+      byId.set(item.id, item);
+    }
+    for (const item of supabaseBusinesses) {
+      byId.set(item.id, item);
+    }
+    queueMicrotask(() =>
+      setAllListings(getAllListings(Array.from(byId.values())))
+    );
+  }, [businesses, supabaseBusinesses]);
 
   // Check for active trip on mount (and when dest changes to re-check)
   useEffect(() => {
@@ -614,8 +639,7 @@ function DiscoverInner() {
       (listing) =>
         (listing.status === "live" ||
           listing.status === "verified") &&
-        (doesListingMatchPlace(listing, selectedDest) ||
-          (listing.isBusinessListing && !listing.place))
+        doesListingMatchPlace(listing, selectedDest)
     );
 
     if (search.trim()) {
@@ -645,13 +669,23 @@ function DiscoverInner() {
     // Sort
     if (sortBy === "best") {
       result = result.slice().sort((a, b) => {
-        const aCount = a.interestTags.filter((t) =>
+        const aInterestMatches = a.interestTags.filter((t) =>
           wizardData.interests.includes(t)
         ).length;
-        const bCount = b.interestTags.filter((t) =>
+        const bInterestMatches = b.interestTags.filter((t) =>
           wizardData.interests.includes(t)
         ).length;
-        return bCount - aCount;
+        const aBoost =
+          a.isBusinessListing &&
+          (wizardData.interests.length === 0 || aInterestMatches > 0)
+            ? PROMOTION_BOOST
+            : 0;
+        const bBoost =
+          b.isBusinessListing &&
+          (wizardData.interests.length === 0 || bInterestMatches > 0)
+            ? PROMOTION_BOOST
+            : 0;
+        return bInterestMatches + bBoost - (aInterestMatches + aBoost);
       });
     } else if (sortBy === "price-asc") {
       result = result.slice().sort((a, b) => a.avgCost - b.avgCost);

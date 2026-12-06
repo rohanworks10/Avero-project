@@ -51,7 +51,7 @@ export default function BusinessStatusPage() {
     approveBusiness,
     rejectBusiness,
     markBusinessPending,
-    deleteBusiness,
+    resetBusiness,
     isLoading: businessLoading,
   } = useBusiness();
 
@@ -113,9 +113,9 @@ export default function BusinessStatusPage() {
     router.push("/login");
   }
 
-  function handleConfirmReset() {
+  async function handleConfirmReset() {
     if (!business) return;
-    deleteBusiness(business.id);
+    await resetBusiness(business.id);
     try {
       if (typeof sessionStorage !== "undefined") {
         sessionStorage.removeItem("avero_business_draft");
@@ -124,7 +124,6 @@ export default function BusinessStatusPage() {
       // ignore sessionStorage errors
     }
     setConfirmResetOpen(false);
-    router.push("/business/register");
   }
 
   const verificationSource = business.verificationSource ?? "not_run";
@@ -724,7 +723,7 @@ export default function BusinessStatusPage() {
                       Demo controls (for presentation only)
                     </h3>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      Switch listing verification status immediately in localStorage.
+                      Switch listing verification status immediately in Supabase.
                     </p>
                   </div>
                 </div>
@@ -732,7 +731,7 @@ export default function BusinessStatusPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => markBusinessPending(business.id)}
+                    onClick={() => void markBusinessPending(business.id)}
                     className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition-all cursor-pointer ${
                       isPending
                         ? "bg-amber text-teal-navy ring-2 ring-amber/40 shadow-sm"
@@ -752,7 +751,7 @@ export default function BusinessStatusPage() {
 
                   <button
                     type="button"
-                    onClick={() => approveBusiness(business.id)}
+                    onClick={() => void approveBusiness(business.id)}
                     className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition-all cursor-pointer ${
                       isVerified
                         ? "bg-teal-navy text-primary-foreground ring-2 ring-teal-navy/30 shadow-sm"
@@ -771,7 +770,9 @@ export default function BusinessStatusPage() {
 
                   <button
                     type="button"
-                    onClick={() => rejectBusiness(business.id, SAMPLE_REJECTION_REASON)}
+                    onClick={() =>
+                      void rejectBusiness(business.id, SAMPLE_REJECTION_REASON)
+                    }
                     className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition-all cursor-pointer ${
                       isRejected
                         ? "bg-terracotta text-primary-foreground ring-2 ring-terracotta/30 shadow-sm"
@@ -809,17 +810,17 @@ export default function BusinessStatusPage() {
                         <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
                         <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
                       </svg>
-                      <span>Reset demo data (delete my listing)</span>
+                      <span>Reset demo data (back to pending)</span>
                     </button>
                   </div>
                 ) : (
                   <div
                     role="alertdialog"
-                    aria-label="Confirm delete listing"
+                    aria-label="Confirm reset listing"
                     className="flex flex-col gap-3 rounded-2xl border border-destructive/40 bg-destructive/10 p-4 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <p className="text-xs font-semibold text-destructive">
-                      This deletes your listing from this browser. Continue?
+                      This resets your listing back to pending and clears review and trust fields. Continue?
                     </p>
                     <div className="flex items-center gap-2">
                       <button
@@ -831,10 +832,10 @@ export default function BusinessStatusPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={handleConfirmReset}
+                        onClick={() => void handleConfirmReset()}
                         className="rounded-full bg-destructive px-4 py-1.5 text-xs font-semibold text-primary-foreground shadow-xs transition-opacity hover:opacity-90 cursor-pointer"
                       >
-                        Delete
+                        Reset
                       </button>
                     </div>
                   </div>

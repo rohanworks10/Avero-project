@@ -16,8 +16,19 @@ import {
   type Place,
 } from "@/lib/places-data";
 
+import {
+  doesBusinessPlaceMatchDestination,
+  normalizePlaceTerm,
+} from "@/lib/supabaseBusinesses";
+
 export type { Listing, ListingStatus, PriceRange, NewListingInput };
 export { addListing, updateStatus };
+
+/** Bonus score applied to verified local partner businesses that pass all trip filters. */
+export const PROMOTION_BOOST = 20;
+
+/** Maximum number of promoted partner stops allowed in any single itinerary day. */
+export const MAX_PROMOTED_PER_DAY = 2;
 
 export type ScoredListing = Listing & {
   score: number;
@@ -86,14 +97,8 @@ function isTravellerBusiness(value: unknown): value is Business {
   return (
     typeof record.id === "string" &&
     record.id.trim().length > 0 &&
-    typeof record.ownerEmail === "string" &&
-    record.ownerEmail.trim().length > 0 &&
-    typeof record.ownerName === "string" &&
-    record.ownerName.trim().length > 0 &&
     typeof record.name === "string" &&
     record.name.trim().length > 0 &&
-    typeof record.phone === "string" &&
-    record.phone.trim().length > 0 &&
     BUSINESS_CATEGORIES.includes(
       record.category as (typeof BUSINESS_CATEGORIES)[number]
     ) &&
@@ -108,12 +113,9 @@ function isTravellerBusiness(value: unknown): value is Business {
 
 function resolveBusinessPlace(business: Business): string | undefined {
   if (typeof business.place === "string" && business.place.trim()) {
-    return resolveDestinationName(business.place) ?? undefined;
+    return resolveDestinationName(business.place) ?? business.place.trim();
   }
-  const normalizedArea = business.area.toLowerCase();
-  return DESTINATIONS.find((destination) =>
-    normalizedArea.includes(destination.toLowerCase())
-  );
+  return undefined;
 }
 
 function businessToListing(business: Business, id = `biz-${business.id}`): Listing {
@@ -180,16 +182,16 @@ export function doesListingMatchPlace(
     Partial<Pick<Listing, "place" | "isBusinessListing">>,
   placeName: string
 ): boolean {
-  const normPlace = (placeName || "").split(",")[0].trim().toLowerCase();
+  const normPlace = normalizePlaceTerm(placeName || "");
   if (!normPlace) return false;
 
   const placeEntry = PLACES_DATA.find((p) => p.id === listing.id);
   if (placeEntry) {
-    return placeEntry.destination.trim().toLowerCase() === normPlace;
+    return doesBusinessPlaceMatchDestination(placeEntry.destination, normPlace);
   }
 
   if (listing.place) {
-    return listing.place.trim().toLowerCase() === normPlace;
+    return doesBusinessPlaceMatchDestination(listing.place, normPlace);
   }
   if (listing.isBusinessListing) return false;
 
@@ -403,9 +405,21 @@ export function matchListings(
   );
 
   const scored: ScoredListing[] = candidates.map((listing) => {
-    const score = listing.interestTags.reduce((acc, tag) => {
+    const interestMatches = listing.interestTags.reduce((acc, tag) => {
       return normalizedInterests.has(tag.toLowerCase().trim()) ? acc + 1 : acc;
     }, 0);
+
+    const passedPlace =
+      !destinationFilter || doesListingMatchPlace(listing, destinationFilter);
+    const passedBudget = isPriceWithinBudget(listing.priceRange, budget);
+    const passedInterests =
+      normalizedInterests.size === 0 || interestMatches > 0;
+    const eligibleForPromotion = Boolean(
+      listing.isBusinessListing && passedPlace && passedBudget && passedInterests
+    );
+
+    const score =
+      interestMatches + (eligibleForPromotion ? PROMOTION_BOOST : 0);
 
     return {
       ...listing,
@@ -474,17 +488,42 @@ export function groupIntoDays(
   const totalDays = Math.max(1, Math.round(days || 1));
   const stopsPerDay = getStopsPerDay(pace);
   const result: DayPlan[] = [];
+  const remaining = [...listings];
 
   for (let d = 0; d < totalDays; d++) {
-    const startIndex = d * stopsPerDay;
     const dayStops: Listing[] = [];
+    let promotedToday = 0;
+    let cycleOffset = 0;
 
     for (let s = 0; s < stopsPerDay; s++) {
-      const index = startIndex + s;
-      if (index < listings.length) {
-        dayStops.push(listings[index]);
+      let chosenIndex = -1;
+
+      for (let i = 0; i < remaining.length; i++) {
+        const candidate = remaining[i];
+        if (
+          candidate.isBusinessListing &&
+          promotedToday >= MAX_PROMOTED_PER_DAY
+        ) {
+          continue;
+        }
+        chosenIndex = i;
+        break;
+      }
+
+      if (chosenIndex >= 0) {
+        const [picked] = remaining.splice(chosenIndex, 1);
+        if (picked.isBusinessListing) promotedToday += 1;
+        dayStops.push(picked);
       } else if (allowCycle && listings.length > 0) {
-        dayStops.push(listings[index % listings.length]);
+        const nonPromoted = listings.filter((item) => !item.isBusinessListing);
+        const fallbackPool =
+          promotedToday >= MAX_PROMOTED_PER_DAY && nonPromoted.length > 0
+            ? nonPromoted
+            : listings;
+        const picked = fallbackPool[cycleOffset % fallbackPool.length];
+        cycleOffset += 1;
+        if (picked.isBusinessListing) promotedToday += 1;
+        dayStops.push(picked);
       }
     }
 
@@ -516,7 +555,16 @@ export function buildPlaceItinerary(
     listings
   );
 
-  const interestMatchedCount = scored.filter((item) => item.score > 0).length;
+  const normalizedInterests = new Set(
+    (interests || [])
+      .map((item) => item.toLowerCase().trim())
+      .filter(Boolean)
+  );
+  const interestMatchedCount = scored.filter((item) =>
+    item.interestTags.some((tag) =>
+      normalizedInterests.has(tag.toLowerCase().trim())
+    )
+  ).length;
   const neededStops = totalDays * stopsPerDay;
   const hasInterests = interests.length > 0;
   const fewMatches =

@@ -1,11 +1,26 @@
 import { NextResponse } from "next/server";
+import { AUTO_VERIFY_THRESHOLD, calculateTrustScore } from "@/lib/trustScore";
+import {
+  fetchBusinessById,
+  updateBusinessRow,
+} from "@/lib/supabaseBusinesses";
 
 export const maxDuration = 35;
 
 type VerifyBusinessRequest = {
+  businessId?: string;
   name?: string;
+  ownerName?: string;
+  phone?: string;
   area?: string;
+  address?: string;
   category?: string;
+  priceRange?: string;
+  interestTags?: string[];
+  description?: string;
+  licenseType?: string;
+  licenseNumber?: string;
+  licenseDocName?: string;
   gstNumber?: string;
   link?: string;
 };
@@ -68,17 +83,69 @@ function isAbortError(err: unknown): boolean {
   );
 }
 
-export async function POST(request: Request) {
-  const apiKey = process.env.OLOSTEP_API_KEY?.trim();
-  console.log("[verify-business] key set:", Boolean(apiKey));
-
-  if (!apiKey) {
-    return NextResponse.json({
-      ok: false,
-      reason: "service_unavailable",
-    });
+async function persistVerificationToSupabase(
+  body: VerifyBusinessRequest,
+  checkResult: {
+    onlineFound: boolean | null;
+    linkMentionsBusiness: boolean;
+    sources: string[];
+    verificationSource: "olostep_live" | "service_unavailable";
   }
+) {
+  const businessId = body.businessId?.trim();
+  if (!businessId) return null;
 
+  try {
+    const existing = await fetchBusinessById(businessId);
+    const trustResult = calculateTrustScore({
+      name: (body.name ?? existing?.name ?? "").trim(),
+      ownerName: (body.ownerName ?? existing?.ownerName ?? "").trim(),
+      phone: (body.phone ?? existing?.phone ?? "").trim(),
+      category: (body.category ?? existing?.category ?? "").trim(),
+      area: (body.area ?? existing?.area ?? "").trim(),
+      address: (body.address ?? existing?.address ?? "").trim(),
+      priceRange: (body.priceRange ?? existing?.priceRange ?? "").trim(),
+      interestTags: body.interestTags ?? existing?.interestTags ?? [],
+      description: (body.description ?? existing?.description ?? "").trim(),
+      licenseType: (body.licenseType ?? existing?.licenseType ?? "").trim(),
+      licenseNumber: (
+        body.licenseNumber ??
+        existing?.licenseNumber ??
+        ""
+      ).trim(),
+      licenseDocName: body.licenseDocName ?? existing?.licenseDocName,
+      gstNumber: (body.gstNumber ?? existing?.gstNumber ?? "").trim() || undefined,
+      onlineFound: checkResult.onlineFound,
+      linkMentionsBusiness: checkResult.linkMentionsBusiness,
+    });
+
+    const autoVerified =
+      checkResult.verificationSource === "olostep_live" &&
+      trustResult.score >= AUTO_VERIFY_THRESHOLD;
+    const verificationCheckedAt = new Date().toISOString();
+
+    return await updateBusinessRow(businessId, {
+      status: autoVerified ? "verified" : "pending",
+      reviewedAt: autoVerified ? verificationCheckedAt : null,
+      trustScore: trustResult.score,
+      trustReasons: trustResult.reasons,
+      onlineCheckFound:
+        checkResult.onlineFound === null ? null : checkResult.onlineFound,
+      verificationNote:
+        checkResult.verificationSource === "service_unavailable"
+          ? "Automatic check unavailable"
+          : null,
+      verificationCheckedAt,
+      verificationSource: checkResult.verificationSource,
+      verificationSources: checkResult.sources,
+    });
+  } catch (err) {
+    console.error("[verify-business] Supabase persistence failed:", err);
+    return null;
+  }
+}
+
+export async function POST(request: Request) {
   let body: VerifyBusinessRequest;
   try {
     body = (await request.json()) as VerifyBusinessRequest;
@@ -99,6 +166,22 @@ export async function POST(request: Request) {
       { ok: false, reason: "missing_fields" },
       { status: 400 }
     );
+  }
+
+  const apiKey = process.env.OLOSTEP_API_KEY?.trim();
+  console.log("[verify-business] key set:", Boolean(apiKey));
+
+  if (!apiKey) {
+    await persistVerificationToSupabase(body, {
+      onlineFound: null,
+      linkMentionsBusiness: false,
+      sources: [],
+      verificationSource: "service_unavailable",
+    });
+    return NextResponse.json({
+      ok: false,
+      reason: "service_unavailable",
+    });
   }
 
   const routeStart = Date.now();
@@ -204,6 +287,12 @@ export async function POST(request: Request) {
     ]);
 
     if (!answersRes.ok) {
+      await persistVerificationToSupabase(body, {
+        onlineFound: null,
+        linkMentionsBusiness: false,
+        sources: [],
+        verificationSource: "service_unavailable",
+      });
       return NextResponse.json({
         ok: false,
         reason: "service_unavailable",
@@ -269,12 +358,25 @@ export async function POST(request: Request) {
           linkMentionsBusiness = false;
         }
       } else if (scrapeRes.status === 401 || scrapeRes.status === 403) {
+        await persistVerificationToSupabase(body, {
+          onlineFound: null,
+          linkMentionsBusiness: false,
+          sources: [],
+          verificationSource: "service_unavailable",
+        });
         return NextResponse.json({
           ok: false,
           reason: "service_unavailable",
         });
       }
     }
+
+    await persistVerificationToSupabase(body, {
+      onlineFound,
+      linkMentionsBusiness,
+      sources,
+      verificationSource: "olostep_live",
+    });
 
     return NextResponse.json({
       ok: true,
@@ -296,6 +398,12 @@ export async function POST(request: Request) {
         "ms"
       );
     }
+    await persistVerificationToSupabase(body, {
+      onlineFound: null,
+      linkMentionsBusiness: false,
+      sources: [],
+      verificationSource: "service_unavailable",
+    });
     return NextResponse.json({
       ok: false,
       reason: "service_unavailable",

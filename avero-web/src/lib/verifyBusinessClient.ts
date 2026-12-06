@@ -2,6 +2,7 @@ import type { TrustReason, VerificationSource } from "@/lib/businessTypes";
 import { AUTO_VERIFY_THRESHOLD, calculateTrustScore } from "@/lib/trustScore";
 
 export type RunVerificationParams = {
+  businessId?: string;
   name: string;
   ownerName: string;
   phone: string;
@@ -63,9 +64,19 @@ export async function runBusinessVerificationCheck(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        businessId: params.businessId,
         name: cleanName,
+        ownerName: params.ownerName.trim(),
+        phone: params.phone.trim(),
         area: cleanArea,
+        address: params.address.trim(),
         category: params.category,
+        priceRange: params.priceRange,
+        interestTags: params.interestTags,
+        description: params.description.trim(),
+        licenseType: params.licenseType,
+        licenseNumber: params.licenseNumber.trim(),
+        licenseDocName: params.licenseDocName,
         gstNumber: cleanGst,
         link: cleanLink,
       }),

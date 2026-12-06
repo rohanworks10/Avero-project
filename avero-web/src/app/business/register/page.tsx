@@ -121,6 +121,7 @@ function BusinessRegisterContent() {
     getBusinessByOwner,
     submitBusiness,
     resubmitBusiness,
+    updateBusinessVerification,
     isLoading: businessLoading,
   } = useBusiness();
 
@@ -409,7 +410,51 @@ function BusinessRegisterContent() {
         : undefined;
       const cleanLink = form.socialLink.trim() || undefined;
 
+      const baseInput: BusinessSubmissionInput = {
+        ownerEmail: user.email,
+        name: cleanName,
+        ownerName: form.ownerName.trim(),
+        phone: form.phone.trim(),
+        category: form.category,
+        area: cleanArea,
+        place: form.place,
+        address: form.address.trim(),
+        priceRange: form.priceRange,
+        interestTags: form.interestTags,
+        description: form.description.trim(),
+        licenseType: form.licenseType,
+        licenseNumber: form.licenseNumber.trim(),
+        gstNumber: cleanGst,
+        licenseDocName: form.licenseDocName,
+        // Keep licenseDocDataUrl strictly in client form preview state; never send to Supabase.
+        socialLink: cleanLink,
+        websiteLink: cleanLink,
+        status: "pending",
+      };
+
+      let savedBusiness = null;
+      if (isEditMode) {
+        const existing = getBusinessByOwner(user.email);
+        if (!existing || existing.status !== "rejected") {
+          setIsSubmitting(false);
+          router.replace("/business");
+          return;
+        }
+        savedBusiness = await resubmitBusiness(existing.id, baseInput);
+      } else {
+        savedBusiness = await submitBusiness(baseInput);
+      }
+
+      if (!savedBusiness) {
+        setSubmitError(
+          "Could not save your listing right now. Please try again."
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
       const verificationOutcome = await runBusinessVerificationCheck({
+        businessId: savedBusiness.id,
         name: cleanName,
         ownerName: form.ownerName,
         phone: form.phone,
@@ -426,50 +471,7 @@ function BusinessRegisterContent() {
         link: cleanLink,
       });
 
-      const input: BusinessSubmissionInput = {
-        ownerEmail: user.email,
-        name: cleanName,
-        ownerName: form.ownerName.trim(),
-        phone: form.phone.trim(),
-        category: form.category,
-        area: cleanArea,
-        place: form.place,
-        address: form.address.trim(),
-        priceRange: form.priceRange,
-        interestTags: form.interestTags,
-        description: form.description.trim(),
-        licenseType: form.licenseType,
-        licenseNumber: form.licenseNumber.trim(),
-        gstNumber: cleanGst,
-        licenseDocName: form.licenseDocName,
-        licenseDocDataUrl: form.licenseDocDataUrl,
-        socialLink: cleanLink,
-        websiteLink: cleanLink,
-        status: verificationOutcome.status,
-        reviewedAt: verificationOutcome.reviewedAt,
-        trustScore: verificationOutcome.trustScore,
-        trustReasons: verificationOutcome.trustReasons,
-        onlineCheckFound: verificationOutcome.onlineCheckFound,
-        verificationNote: verificationOutcome.verificationNote,
-        verificationCheckedAt: verificationOutcome.verificationCheckedAt,
-        verificationSource: verificationOutcome.verificationSource,
-        verificationSources: verificationOutcome.verificationSources,
-      };
-
-      // Probe quota in localStorage before committing
-      localStorage.setItem("__avero_test_quota__", JSON.stringify(input));
-      localStorage.removeItem("__avero_test_quota__");
-
-      if (isEditMode) {
-        const existing = getBusinessByOwner(user.email);
-        if (!existing || existing.status !== "rejected") {
-          router.replace("/business");
-          return;
-        }
-        resubmitBusiness(existing.id, input);
-      } else {
-        submitBusiness(input);
-      }
+      await updateBusinessVerification(savedBusiness.id, verificationOutcome);
 
       clearDraft();
       setForm(DEFAULT_FORM);
@@ -477,7 +479,7 @@ function BusinessRegisterContent() {
       setIsSubmitting(false);
       router.push("/business");
     } catch {
-      setSubmitError("Could not save. Try a smaller document.");
+      setSubmitError("Could not save your listing. Please try again.");
       setIsSubmitting(false);
     }
   }

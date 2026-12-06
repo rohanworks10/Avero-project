@@ -1,6 +1,6 @@
 export function VerifiedBusinessBadge() {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-teal-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-teal-700">
+    <span className="inline-flex items-center gap-1 rounded-full border border-terracotta/25 bg-amber/20 px-2.5 py-0.5 text-[11px] font-semibold text-terracotta">
       <svg
         aria-hidden="true"
         viewBox="0 0 16 16"
@@ -22,7 +22,7 @@ export function VerifiedBusinessBadge() {
           strokeWidth="1.2"
         />
       </svg>
-      Verified local business
+      Local Partner
     </span>
   );
 }

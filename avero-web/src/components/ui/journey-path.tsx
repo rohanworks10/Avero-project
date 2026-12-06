@@ -531,11 +531,6 @@ export function JourneyPath({
                       {store.category} • {store.priceRange} • ₹
                       {store.avgCost.toLocaleString("en-IN")}
                     </p>
-                    {store.isBusinessListing && (
-                      <div className="mt-1">
-                        <VerifiedBusinessBadge />
-                      </div>
-                    )}
                   </div>
                   <button
                     type="button"

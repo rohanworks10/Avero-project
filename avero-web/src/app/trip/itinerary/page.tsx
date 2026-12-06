@@ -31,6 +31,8 @@ import {
 } from "@/lib/trips-store";
 import { useWizard } from "@/providers/WizardProvider";
 import { useBusiness } from "@/providers/BusinessProvider";
+import type { Business } from "@/lib/businessTypes";
+import { fetchVerifiedBusinessesForDestinations } from "@/lib/supabaseBusinesses";
 
 const slotDetails: {
   slot: TripSlot;
@@ -63,42 +65,67 @@ export default function ItineraryPage() {
 
   useEffect(() => {
     if (businessesLoading) return;
-    const travellerListings = getAllListings(businesses);
-    queueMicrotask(() => setListings(travellerListings));
+    let cancelled = false;
 
-    const existing = getCurrentTrip();
-    if (existing) {
-      console.log(
-        "[avero] itinerary loaded current trip:",
-        existing.destination,
-        existing.days.length,
-        "days"
-      );
-      queueMicrotask(() => {
+    async function loadItineraryData() {
+      const existing = getCurrentTrip();
+      const destNames = existing
+        ? existing.destinations && existing.destinations.length > 0
+          ? existing.destinations.map((d) => d.name)
+          : [existing.destination]
+        : wizardData.destinations && wizardData.destinations.length > 0
+          ? wizardData.destinations.map((d) => d.name)
+          : [wizardData.destination];
+
+      const remoteVerified =
+        await fetchVerifiedBusinessesForDestinations(destNames);
+      if (cancelled) return;
+
+      const byId = new Map<string, Business>();
+      for (const item of businesses) {
+        byId.set(item.id, item);
+      }
+      for (const item of remoteVerified) {
+        byId.set(item.id, item);
+      }
+
+      const travellerListings = getAllListings(Array.from(byId.values()));
+      setListings(travellerListings);
+
+      if (existing) {
+        console.log(
+          "[avero] itinerary loaded current trip:",
+          existing.destination,
+          existing.days.length,
+          "days"
+        );
         setTrip(existing);
         setIsReady(true);
-      });
-      return;
-    }
+        return;
+      }
 
-    const hasDates = Boolean(wizardData.startDate && wizardData.endDate);
-    const hasInterests = wizardData.interests.length > 0;
-    if (!hasDates || !hasInterests) {
-      router.replace("/onboarding/trip-setup");
-      return;
-    }
+      const hasDates = Boolean(wizardData.startDate && wizardData.endDate);
+      const hasInterests = wizardData.interests.length > 0;
+      if (!hasDates || !hasInterests) {
+        router.replace("/onboarding/trip-setup");
+        return;
+      }
 
-    const created = createTripFromWizard(wizardData, travellerListings);
-    console.log(
-      "[avero] itinerary created trip from wizardData:",
-      created.destination,
-      created.days.length,
-      "days"
-    );
-    queueMicrotask(() => {
+      const created = createTripFromWizard(wizardData, travellerListings);
+      console.log(
+        "[avero] itinerary created trip from wizardData:",
+        created.destination,
+        created.days.length,
+        "days"
+      );
       setTrip(created);
       setIsReady(true);
-    });
+    }
+
+    void loadItineraryData();
+    return () => {
+      cancelled = true;
+    };
   }, [businesses, businessesLoading, router, wizardData]);
 
   function handleRemoveListing(listingId: string) {
