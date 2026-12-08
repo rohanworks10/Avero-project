@@ -93,7 +93,8 @@ function toDiscoverListing(listing: Listing): DiscoverListing {
     interests: listing.interestTags,
     verified: listing.status === "live" || listing.status === "verified",
     duration: place?.duration ?? "Varies",
-    openingHours: place?.openingHours ?? "Check with the business",
+    openingHours:
+      place?.openingHours ?? listing.operatingHours ?? "Check with the business",
     bestTime: place?.bestTime ?? "Anytime",
   };
 }
@@ -243,6 +244,16 @@ function PlaceCard({
       transition={{ duration: 0.2 }}
       className="relative flex flex-col overflow-hidden rounded-3xl border border-border/80 bg-card p-6 shadow-xs transition-shadow hover:shadow-sm"
     >
+      {place.coverPhoto && (
+        <div className="-mx-6 -mt-6 mb-4 h-36 overflow-hidden border-b border-border/50 bg-cream">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={place.coverPhoto}
+            alt={`${place.name} storefront`}
+            className="h-full w-full object-cover"
+          />
+        </div>
+      )}
       {/* Top: category + verified */}
       <div className="flex items-center justify-between gap-2">
         <span className="rounded-full bg-secondary px-3 py-0.5 text-xs font-semibold text-teal-navy">

@@ -1,4 +1,8 @@
-import type { TrustReason, VerificationSource } from "@/lib/businessTypes";
+import type {
+  GstinRegistrationStatus,
+  TrustReason,
+  VerificationSource,
+} from "@/lib/businessTypes";
 import { AUTO_VERIFY_THRESHOLD, calculateTrustScore } from "@/lib/trustScore";
 
 export type RunVerificationParams = {
@@ -8,6 +12,9 @@ export type RunVerificationParams = {
   phone: string;
   category: string;
   area: string;
+  city?: string;
+  shopState?: string;
+  operatingHours?: string;
   address: string;
   priceRange: string;
   interestTags: string[];
@@ -16,6 +23,11 @@ export type RunVerificationParams = {
   licenseNumber: string;
   licenseDocName?: string;
   gstNumber?: string;
+  noGstin?: boolean;
+  gstStatus?: GstinRegistrationStatus;
+  gstLookupSource?: "live" | "offline" | "demo";
+  hasGps?: boolean;
+  photoCount?: number;
   link?: string;
 };
 
@@ -40,8 +52,10 @@ const CLIENT_VERIFY_TIMEOUT_MS = 35_000;
 export async function runBusinessVerificationCheck(
   params: RunVerificationParams
 ): Promise<VerificationOutcome> {
-  const cleanName = params.name.trim();
-  const cleanArea = params.area.trim();
+  const cleanName = (params.name ?? "").trim();
+  const cleanArea = (params.area ?? "").trim();
+  const cleanCity = (params.city ?? "").trim();
+  const effectiveLocation = cleanArea || cleanCity;
   const cleanGst = params.gstNumber?.trim()
     ? params.gstNumber.trim().toUpperCase()
     : undefined;
@@ -50,79 +64,112 @@ export async function runBusinessVerificationCheck(
   let onlineFound: boolean | null = null;
   let linkMentionsBusiness = false;
   let verificationSources: string[] = [];
-  let verificationSource: VerificationSource = "service_unavailable";
-  let verificationNote: string | undefined = "Automatic check unavailable";
+  let verificationSource: VerificationSource =
+    !cleanName || !effectiveLocation ? "not_run" : "service_unavailable";
+  let verificationNote: string | undefined =
+    !cleanName || !effectiveLocation
+      ? "Skipped automatic check (missing business name or location)"
+      : "Automatic check unavailable";
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(
-    () => controller.abort(),
-    CLIENT_VERIFY_TIMEOUT_MS
-  );
+  // Skip Olostep network call cleanly when required search inputs are empty (e.g. partial demo submit)
+  if (cleanName && effectiveLocation) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(
+      () => controller.abort(),
+      CLIENT_VERIFY_TIMEOUT_MS
+    );
 
-  try {
-    const res = await fetch("/api/verify-business", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        businessId: params.businessId,
+    try {
+      const requestPayload = {
+        ...(params.businessId ? { businessId: params.businessId } : {}),
         name: cleanName,
-        ownerName: params.ownerName.trim(),
-        phone: params.phone.trim(),
-        area: cleanArea,
-        address: params.address.trim(),
-        category: params.category,
-        priceRange: params.priceRange,
-        interestTags: params.interestTags,
-        description: params.description.trim(),
-        licenseType: params.licenseType,
-        licenseNumber: params.licenseNumber.trim(),
-        licenseDocName: params.licenseDocName,
-        gstNumber: cleanGst,
-        link: cleanLink,
-      }),
-      signal: controller.signal,
-    });
-
-    if (res.ok) {
-      const json = (await res.json()) as {
-        ok?: boolean;
-        onlineFound?: boolean;
-        linkMentionsBusiness?: boolean;
-        sources?: string[];
+        ownerName: (params.ownerName ?? "").trim(),
+        phone: (params.phone ?? "").trim(),
+        area: effectiveLocation,
+        city: cleanCity,
+        shopState: (params.shopState ?? "").trim(),
+        operatingHours: (params.operatingHours ?? "").trim(),
+        address: (params.address ?? "").trim(),
+        category: params.category || "shop",
+        priceRange: params.priceRange || "mid",
+        interestTags: Array.isArray(params.interestTags)
+          ? params.interestTags
+          : [],
+        description: (params.description ?? "").trim(),
+        licenseType: (params.licenseType ?? "").trim(),
+        licenseNumber: (params.licenseNumber ?? "").trim(),
+        ...(params.licenseDocName
+          ? { licenseDocName: params.licenseDocName }
+          : {}),
+        ...(cleanGst ? { gstNumber: cleanGst } : {}),
+        noGstin: Boolean(params.noGstin),
+        ...(params.gstStatus ? { gstStatus: params.gstStatus } : {}),
+        ...(params.gstLookupSource
+          ? { gstLookupSource: params.gstLookupSource }
+          : {}),
+        hasGps: Boolean(params.hasGps),
+        photoCount: params.photoCount ?? 0,
+        ...(cleanLink ? { link: cleanLink } : {}),
       };
 
-      if (json.ok) {
-        onlineFound = Boolean(json.onlineFound);
-        linkMentionsBusiness = Boolean(json.linkMentionsBusiness);
-        verificationSources = Array.isArray(json.sources)
-          ? json.sources.filter((s): s is string => typeof s === "string")
-          : [];
-        verificationSource = "olostep_live";
-        verificationNote = undefined;
+      const res = await fetch("/api/verify-business", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestPayload),
+        signal: controller.signal,
+      });
+
+      if (res.ok) {
+        const json = (await res.json()) as {
+          ok?: boolean;
+          onlineFound?: boolean;
+          linkMentionsBusiness?: boolean;
+          sources?: string[];
+        };
+
+        if (json.ok) {
+          onlineFound = Boolean(json.onlineFound);
+          linkMentionsBusiness = Boolean(json.linkMentionsBusiness);
+          verificationSources = Array.isArray(json.sources)
+            ? json.sources.filter((s): s is string => typeof s === "string")
+            : [];
+          verificationSource = "olostep_live";
+          verificationNote = undefined;
+        }
       }
+    } catch {
+      // Keep service_unavailable fallback without crashing
+    } finally {
+      clearTimeout(timeoutId);
     }
-  } catch {
-    // Keep service_unavailable fallback without crashing
-  } finally {
-    clearTimeout(timeoutId);
   }
 
   const verificationCheckedAt = new Date().toISOString();
 
   const trustResult = calculateTrustScore({
     name: cleanName,
-    ownerName: params.ownerName.trim(),
-    phone: params.phone.trim(),
-    category: params.category,
+    ownerName: (params.ownerName ?? "").trim(),
+    phone: (params.phone ?? "").trim(),
+    category: params.category || "shop",
     area: cleanArea,
-    address: params.address.trim(),
-    priceRange: params.priceRange,
-    interestTags: params.interestTags,
-    description: params.description.trim(),
-    licenseType: params.licenseType,
-    licenseNumber: params.licenseNumber.trim(),
+    city: cleanCity,
+    shopState: (params.shopState ?? "").trim(),
+    operatingHours: (params.operatingHours ?? "").trim(),
+    address: (params.address ?? "").trim(),
+    priceRange: params.priceRange || "mid",
+    interestTags: Array.isArray(params.interestTags)
+      ? params.interestTags
+      : [],
+    description: (params.description ?? "").trim(),
+    licenseType: (params.licenseType ?? "").trim(),
+    licenseNumber: (params.licenseNumber ?? "").trim(),
     licenseDocName: params.licenseDocName,
     gstNumber: cleanGst,
+    noGstin: params.noGstin,
+    gstStatus: params.gstStatus,
+    gstLookupSource: params.gstLookupSource,
+    hasGps: params.hasGps,
+    photoCount: params.photoCount,
     onlineFound,
     linkMentionsBusiness,
   });

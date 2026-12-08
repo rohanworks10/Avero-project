@@ -148,6 +148,8 @@ function businessToListing(business: Business, id = `biz-${business.id}`): Listi
     area: business.area.trim(),
     place: resolveBusinessPlace(business),
     isBusinessListing: true,
+    coverPhoto: business.photos?.[0],
+    operatingHours: business.operatingHours,
     priceRange,
     interestTags: business.interestTags.filter(Boolean),
     status: "verified",

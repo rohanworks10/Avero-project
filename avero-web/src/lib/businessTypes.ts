@@ -14,6 +14,37 @@ export type TrustReason = {
   points: number;
 };
 
+export type BusinessLocation = {
+  lat: number;
+  lng: number;
+  accuracy?: number;
+  capturedAt: string;
+};
+
+export type GstinRegistrationStatus =
+  | "Active"
+  | "Cancelled"
+  | "Suspended"
+  | "Not available";
+
+export type GstDetailsRecord = {
+  gstin: string;
+  legalName: string;
+  tradeName: string;
+  status: GstinRegistrationStatus;
+  taxpayerType: string;
+  registeredAddress: string;
+  registrationDate?: string;
+  stateCode: string;
+  stateName: string;
+  pan: string;
+  panHolderType: string;
+  entityNumber: string;
+  isTestRecord?: boolean;
+  source: "live" | "offline";
+  confirmedByOwner?: boolean;
+};
+
 export type Business = {
   id: string;
   ownerEmail: string;
@@ -23,7 +54,14 @@ export type Business = {
   category: BusinessCategory;
   area: string;
   place?: string;
+  city?: string;
+  state?: string;
+  shopBuildingNo?: string;
+  floor?: string;
+  landmark?: string;
+  operatingHours?: string;
   address: string;
+  location?: BusinessLocation;
   priceRange: BusinessPriceRange;
   interestTags: string[];
   description: string;
@@ -32,8 +70,12 @@ export type Business = {
   licenseNumber: string;
   licenseType: string;
   gstNumber?: string;
+  noGstin?: boolean;
+  gstDetails?: GstDetailsRecord;
   licenseDocName?: string;
   licenseDocDataUrl?: string;
+  // Data URLs in localStorage are for demo only; production should use cloud storage.
+  photos?: string[];
   status: VerificationStatus;
   rejectionReason?: string;
   trustScore?: number;

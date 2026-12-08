@@ -11,6 +11,8 @@ export type Listing = {
   area: string;
   place?: string;
   isBusinessListing?: boolean;
+  coverPhoto?: string;
+  operatingHours?: string;
   priceRange: PriceRange;
   interestTags: string[];
   status: ListingStatus;

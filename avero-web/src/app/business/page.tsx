@@ -6,6 +6,10 @@ import Link from "next/link";
 import { useAuth } from "@/providers/AuthProvider";
 import { useBusiness } from "@/providers/BusinessProvider";
 import { CATEGORY_REQUIREMENTS } from "@/lib/businessTypes";
+import { isDemoMode } from "@/lib/demoMode";
+import { decodeGstin } from "@/lib/gst";
+import { formatGoogleMapsUrl } from "@/lib/locationUtils";
+import { VerificationChecklist } from "@/components/business/register/VerificationChecklist";
 
 function formatDate(dateStr?: string): string {
   if (!dateStr) return "";
@@ -39,8 +43,6 @@ function formatDateTime(dateStr?: string): string {
 
 const SAMPLE_REJECTION_REASON =
   "License document scan is blurry. Please upload a clearer photo or PDF and resubmit.";
-
-const isDemoMode = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
 
 export default function BusinessStatusPage() {
   const router = useRouter();
@@ -102,7 +104,16 @@ export default function BusinessStatusPage() {
   }
 
   const categoryLabel =
-    CATEGORY_REQUIREMENTS[business.category]?.label || business.category;
+    CATEGORY_REQUIREMENTS[business.category]?.label ||
+    business.category ||
+    "Not provided";
+  const displayBusinessName = business.name?.trim() || "Untitled Business (Not provided)";
+  const displayOwnerName = business.ownerName?.trim() || "Not provided";
+  const displayPhone = business.phone?.trim() || "Not provided";
+  const displayArea = business.area?.trim() || "Not provided";
+  const safeInterestTags = Array.isArray(business.interestTags)
+    ? business.interestTags
+    : [];
 
   const isPending = business.status === "pending";
   const isVerified = business.status === "verified";
@@ -138,6 +149,8 @@ export default function BusinessStatusPage() {
     Boolean(business.verificationSources?.length) ||
     typeof business.onlineCheckFound === "boolean";
   const statusLabel = isPending ? "Pending" : isVerified ? "Verified" : "Rejected";
+  const decodedGst = business.gstNumber ? decodeGstin(business.gstNumber) : null;
+  const coverPhoto = business.photos?.[0];
 
   return (
     <div className="flex min-h-screen flex-col bg-cream text-foreground">
@@ -200,19 +213,32 @@ export default function BusinessStatusPage() {
       {/* Main Content */}
       <main className="avero-gradient flex-1 px-4 py-8 sm:px-6 sm:py-12 lg:px-8">
         <div className="mx-auto max-w-3xl space-y-6">
-          {/* Top Business Title & Badge on Mobile */}
-          <div className="flex flex-col items-start justify-between gap-2 sm:flex-row sm:items-center">
-            <div>
-              <h1 className="font-serif text-2xl font-bold tracking-tight text-teal-navy sm:text-3xl">
-                {business.name}
-              </h1>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Managed by {business.ownerName} • {business.phone}
-              </p>
+          {/* Top Business Title & Badge */}
+          <div className="overflow-hidden rounded-3xl border border-border/80 bg-card shadow-xs">
+            {coverPhoto && (
+              <div className="h-44 w-full overflow-hidden border-b border-border/60 bg-cream sm:h-52">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={coverPhoto}
+                  alt={`${business.name} storefront cover`}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            )}
+            <div className="flex flex-col items-start justify-between gap-2 p-5 sm:flex-row sm:items-center sm:p-6">
+              <div>
+                <h1 className="font-serif text-2xl font-bold tracking-tight text-teal-navy sm:text-3xl">
+                  {displayBusinessName}
+                </h1>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Managed by {displayOwnerName} • {displayPhone}
+                  {business.operatingHours ? ` • ${business.operatingHours}` : ""}
+                </p>
+              </div>
+              <span className="inline-flex items-center rounded-full bg-teal-navy/10 px-3 py-1 text-xs font-semibold text-teal-navy">
+                {categoryLabel}
+              </span>
             </div>
-            <span className="inline-flex items-center rounded-full bg-teal-navy/10 px-3 py-1 text-xs font-semibold text-teal-navy">
-              {categoryLabel}
-            </span>
           </div>
 
           {/* 3-Step Progress Tracker */}
@@ -517,27 +543,32 @@ export default function BusinessStatusPage() {
               {hasVerificationData ? (
                 <>
                   {business.trustReasons && business.trustReasons.length > 0 && (
-                    <ul className="space-y-1.5 border-t border-border/60 pt-3">
-                      {business.trustReasons.map((reason, idx) => (
-                        <li
-                          key={`${reason.label}-${idx}`}
-                          className="flex items-center justify-between gap-3"
-                        >
-                          <span className="text-foreground">{reason.label}</span>
-                          <span
-                            className={`shrink-0 font-semibold ${
-                              reason.points > 0
-                                ? "text-teal-navy"
-                                : reason.points < 0
-                                ? "text-terracotta"
-                                : "text-muted-foreground"
-                            }`}
+                    <div className="border-t border-border/60 pt-3">
+                      <p className="mb-2 font-semibold text-teal-navy">
+                        Why this status
+                      </p>
+                      <ul className="space-y-1.5">
+                        {business.trustReasons.map((reason, idx) => (
+                          <li
+                            key={`${reason.label}-${idx}`}
+                            className="flex items-center justify-between gap-3"
                           >
-                            {reason.points > 0 ? `+${reason.points}` : reason.points}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                            <span className="text-foreground">{reason.label}</span>
+                            <span
+                              className={`shrink-0 font-semibold ${
+                                reason.points > 0
+                                  ? "text-teal-navy"
+                                  : reason.points < 0
+                                  ? "text-terracotta"
+                                  : "text-muted-foreground"
+                              }`}
+                            >
+                              {reason.points > 0 ? `+${reason.points}` : reason.points}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
 
                   <p className="border-t border-border/60 pt-3 text-muted-foreground">
@@ -579,6 +610,197 @@ export default function BusinessStatusPage() {
             </div>
           </section>
 
+          {/* Verification Checklist */}
+          <VerificationChecklist
+            gstNumber={business.gstNumber}
+            noGstin={business.noGstin}
+            gstDetails={business.gstDetails}
+            city={business.city}
+            place={business.place}
+            area={business.area}
+            state={business.state}
+            location={business.location}
+            photosCount={business.photos?.length ?? 0}
+            onlineCheckFound={business.onlineCheckFound}
+            verificationSource={verificationSource}
+            mode="submitted"
+          />
+
+          {/* GST Details Tile Card */}
+          {(business.gstNumber || business.noGstin) && (
+            <section className="rounded-3xl border border-border/80 bg-card p-6 shadow-sm sm:p-8">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
+                <div>
+                  <h3 className="font-serif text-lg font-semibold text-teal-navy">
+                    GSTIN Details
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    {business.noGstin && !business.gstNumber
+                      ? "Registered as a small home business without GSTIN."
+                      : business.gstDetails?.tradeName || "Not available"}
+                  </p>
+                </div>
+                {business.gstDetails?.isTestRecord ? (
+                  <span className="rounded-full border border-amber/60 bg-amber/20 px-2.5 py-0.5 text-[10px] font-semibold text-teal-navy">
+                    Test record
+                  </span>
+                ) : business.gstDetails?.source === "live" ? (
+                  <span className="rounded-full bg-teal-navy px-2.5 py-0.5 text-[10px] font-semibold text-primary-foreground">
+                    Verified with GST records
+                  </span>
+                ) : null}
+              </div>
+
+              {business.gstNumber && decodedGst ? (
+                <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+                  <div className="rounded-xl border border-border/70 bg-cream/50 p-3">
+                    <p className="text-[10px] font-semibold uppercase text-muted-foreground">
+                      GSTIN Number
+                    </p>
+                    <p className="mt-1 font-mono font-bold text-teal-navy">
+                      {decodedGst.gstin}
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">
+                      Reg: {business.gstDetails?.registrationDate || "Not available"}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-border/70 bg-cream/50 p-3">
+                    <p className="text-[10px] font-semibold uppercase text-muted-foreground">
+                      PAN &amp; Type
+                    </p>
+                    <p className="mt-1 font-mono font-bold text-teal-navy">
+                      {decodedGst.pan}
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">
+                      {decodedGst.panHolderType}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-border/70 bg-cream/50 p-3">
+                    <p className="text-[10px] font-semibold uppercase text-muted-foreground">
+                      State &amp; Status
+                    </p>
+                    <p className="mt-1 font-bold text-teal-navy">
+                      {decodedGst.stateName} ({decodedGst.stateCode})
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">
+                      {business.gstDetails?.status || "Not available"}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-border/70 bg-cream/50 p-3 sm:col-span-3">
+                    <p className="text-[10px] font-semibold uppercase text-muted-foreground">
+                      Registered Address
+                    </p>
+                    <p className="mt-1 text-foreground">
+                      {business.gstDetails?.registeredAddress || "Not available"}
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          )}
+
+          {/* Store Location + Open in Maps */}
+          <section className="rounded-3xl border border-border/80 bg-card p-6 shadow-sm sm:p-8">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3">
+              <div>
+                <h3 className="font-serif text-lg font-semibold text-teal-navy">
+                  Store Location
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  {[
+                    business.shopBuildingNo,
+                    business.floor,
+                    business.area,
+                    business.city || business.place,
+                    business.state,
+                  ]
+                    .filter(Boolean)
+                    .join(", ") || "Not provided"}
+                </p>
+              </div>
+              {business.location && (
+                <a
+                  href={formatGoogleMapsUrl(
+                    business.location.lat,
+                    business.location.lng
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-teal-navy px-4 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+                >
+                  <span>Open in Maps</span>
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="size-3.5 stroke-current fill-none stroke-2"
+                    aria-hidden="true"
+                  >
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                    <polyline points="15 3 21 3 21 9" />
+                    <line x1="10" y1="14" x2="21" y2="3" />
+                  </svg>
+                </a>
+              )}
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+              <div>
+                <p className="text-muted-foreground">Full Address</p>
+                <p className="mt-0.5 font-medium text-foreground">
+                  {business.address || "Not provided"}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">GPS Coordinates</p>
+                <p className="mt-0.5 font-mono font-medium text-foreground">
+                  {business.location
+                    ? `${business.location.lat}, ${business.location.lng}${
+                        typeof business.location.accuracy === "number"
+                          ? ` (±${business.location.accuracy} m)`
+                          : ""
+                      }`
+                    : "Not captured"}
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Shop Photo Gallery */}
+          <section className="rounded-3xl border border-border/80 bg-card p-6 shadow-sm sm:p-8">
+            <div className="flex items-center justify-between border-b border-border/60 pb-3">
+              <h3 className="font-serif text-lg font-semibold text-teal-navy">
+                Shop Photo Gallery ({business.photos?.length ?? 0})
+              </h3>
+              {business.photos && business.photos.length > 0 && (
+                <span className="text-xs text-muted-foreground">
+                  Cover photo shown first
+                </span>
+              )}
+            </div>
+            {business.photos && business.photos.length > 0 ? (
+              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {business.photos.map((photoSrc, idx) => (
+                  <div
+                    key={`gallery-${idx}`}
+                    className="overflow-hidden rounded-2xl border border-border/70 bg-cream"
+                  >
+                    <div className="aspect-[4/3] w-full overflow-hidden">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={photoSrc}
+                        alt={`${displayBusinessName} photo ${idx + 1}`}
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-4 rounded-2xl border border-dashed border-border/80 bg-cream/60 p-6 text-center text-xs text-muted-foreground">
+                No shop photos uploaded yet.
+              </div>
+            )}
+          </section>
+
           {/* Read-Only Summary of Submitted Details */}
           <div className="rounded-3xl border border-border/80 bg-card p-6 shadow-sm sm:p-8">
             <div className="flex items-center justify-between border-b border-border/60 pb-4">
@@ -608,7 +830,7 @@ export default function BusinessStatusPage() {
 
               <div>
                 <dt className="text-muted-foreground">Area</dt>
-                <dd className="mt-0.5 font-medium text-foreground">{business.area}</dd>
+                <dd className="mt-0.5 font-medium text-foreground">{displayArea}</dd>
               </div>
 
               <div className="sm:col-span-2">
@@ -680,14 +902,18 @@ export default function BusinessStatusPage() {
               <div className="sm:col-span-2">
                 <dt className="text-muted-foreground">Interest Tags</dt>
                 <dd className="mt-1.5 flex flex-wrap gap-1.5">
-                  {business.interestTags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded-full bg-teal-navy px-2.5 py-0.5 text-[11px] font-medium text-primary-foreground capitalize"
-                    >
-                      {tag}
-                    </span>
-                  ))}
+                  {safeInterestTags.length > 0 ? (
+                    safeInterestTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-full bg-teal-navy px-2.5 py-0.5 text-[11px] font-medium text-primary-foreground capitalize"
+                      >
+                        {tag}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-muted-foreground">Not provided</span>
+                  )}
                 </dd>
               </div>
 

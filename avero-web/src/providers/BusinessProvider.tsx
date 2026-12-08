@@ -27,6 +27,8 @@ import {
 } from "@/lib/supabaseBusinesses";
 import { useAuth } from "@/providers/AuthProvider";
 
+const STORAGE_KEY = "avero_businesses";
+
 export type VerificationUpdateInput = {
   status: "pending" | "verified";
   reviewedAt?: string;
@@ -73,18 +75,133 @@ export type BusinessContextValue = {
 
 const BusinessContext = createContext<BusinessContextValue | null>(null);
 
+function normalizeBusinessRecord(raw: unknown): Business | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Partial<Business>;
+  if (typeof record.id !== "string" || !record.id.trim()) return null;
+
+  return {
+    ...record,
+    id: record.id,
+    ownerEmail: typeof record.ownerEmail === "string" ? record.ownerEmail : "",
+    name: typeof record.name === "string" ? record.name : "",
+    ownerName: typeof record.ownerName === "string" ? record.ownerName : "",
+    phone: typeof record.phone === "string" ? record.phone : "",
+    category: record.category || "shop",
+    area: typeof record.area === "string" ? record.area : "",
+    address: typeof record.address === "string" ? record.address : "",
+    priceRange: record.priceRange || "mid",
+    interestTags: Array.isArray(record.interestTags)
+      ? record.interestTags.filter((t): t is string => typeof t === "string")
+      : [],
+    description: typeof record.description === "string" ? record.description : "",
+    licenseNumber:
+      typeof record.licenseNumber === "string" ? record.licenseNumber : "",
+    licenseType:
+      typeof record.licenseType === "string"
+        ? record.licenseType
+        : "Local Trade License",
+    photos: Array.isArray(record.photos)
+      ? record.photos.filter((p): p is string => typeof p === "string")
+      : undefined,
+    status: record.status || "pending",
+    submittedAt:
+      typeof record.submittedAt === "string" && record.submittedAt
+        ? record.submittedAt
+        : new Date().toISOString(),
+  };
+}
+
+function readLocalBusinesses(): Business[] {
+  if (typeof window === "undefined" || typeof localStorage === "undefined") {
+    return [];
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(normalizeBusinessRecord)
+      .filter((item): item is Business => item !== null);
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalBusinesses(items: Business[]): void {
+  if (typeof window === "undefined" || typeof localStorage === "undefined") {
+    return;
+  }
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+}
+
+function mergeWithLocalExtras(
+  remote: Business,
+  localMatch?: Business
+): Business {
+  if (!localMatch) return remote;
+  return {
+    ...localMatch,
+    ...remote,
+    city: remote.city ?? localMatch.city,
+    state: remote.state ?? localMatch.state,
+    shopBuildingNo: remote.shopBuildingNo ?? localMatch.shopBuildingNo,
+    floor: remote.floor ?? localMatch.floor,
+    landmark: remote.landmark ?? localMatch.landmark,
+    operatingHours: remote.operatingHours ?? localMatch.operatingHours,
+    location: remote.location ?? localMatch.location,
+    noGstin: remote.noGstin ?? localMatch.noGstin,
+    gstDetails: remote.gstDetails ?? localMatch.gstDetails,
+    // Data URLs in localStorage are for demo only; production should use cloud storage.
+    photos:
+      remote.photos && remote.photos.length > 0
+        ? remote.photos
+        : localMatch.photos,
+  };
+}
+
 function mergeBusinessLists(
   verifiedList: Business[],
-  ownerBusiness: Business | null
+  ownerBusiness: Business | null,
+  localList: Business[],
+  currentOwnerEmail?: string
 ): Business[] {
+  const localById = new Map<string, Business>();
+  for (const item of localList) {
+    if (item && typeof item.id === "string") {
+      localById.set(item.id, item);
+    }
+  }
+
   const byId = new Map<string, Business>();
+
+  // Include local verified businesses and current owner's local record (supports offline/demo parity)
+  for (const item of localList) {
+    const isCurrentOwner =
+      Boolean(currentOwnerEmail) &&
+      item.ownerEmail?.trim().toLowerCase() ===
+        currentOwnerEmail?.trim().toLowerCase();
+    if (item.status === "verified" || isCurrentOwner) {
+      byId.set(item.id, item);
+    }
+  }
+
   for (const item of verifiedList) {
-    byId.set(item.id, item);
+    byId.set(item.id, mergeWithLocalExtras(item, localById.get(item.id)));
   }
+
   if (ownerBusiness) {
-    // Prefer the owner's full record when both exist
-    byId.set(ownerBusiness.id, ownerBusiness);
+    const localOwner =
+      localById.get(ownerBusiness.id) ??
+      localList.find(
+        (l) =>
+          l.ownerEmail?.trim().toLowerCase() ===
+          ownerBusiness.ownerEmail?.trim().toLowerCase()
+      );
+    byId.set(ownerBusiness.id, mergeWithLocalExtras(ownerBusiness, localOwner));
   }
+
   return Array.from(byId.values());
 }
 
@@ -99,12 +216,21 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
       const next = exists
         ? prev.map((item) => (item.id === updatedRow.id ? updatedRow : item))
         : [...prev, updatedRow];
+
+      // Persist full records (including demo photos/location/GST details) under "avero_businesses"
+      const stored = readLocalBusinesses();
+      const storedExists = stored.some((item) => item.id === updatedRow.id);
+      const nextStored = storedExists
+        ? stored.map((item) => (item.id === updatedRow.id ? updatedRow : item))
+        : [...stored, updatedRow];
+      writeLocalBusinesses(nextStored);
       setBusinessSnapshot(next);
       return next;
     });
   }, []);
 
   const loadBusinessesSnapshot = useCallback(async (): Promise<Business[]> => {
+    const localList = readLocalBusinesses();
     try {
       const verifiedPromise = fetchAllVerifiedBusinesses();
 
@@ -124,17 +250,24 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
         }
         if (!ownerBusiness) {
           ownerBusiness = await fetchBusinessByOwnerEmail(normalizedEmail);
-          setSavedMyBusinessId(ownerBusiness ? ownerBusiness.id : null);
+          if (ownerBusiness) {
+            setSavedMyBusinessId(ownerBusiness.id);
+          }
         }
       } else if (!authLoading && savedId && !user) {
         ownerBusiness = await fetchBusinessById(savedId);
       }
 
       const verifiedList = await verifiedPromise;
-      return mergeBusinessLists(verifiedList, ownerBusiness);
+      return mergeBusinessLists(
+        verifiedList,
+        ownerBusiness,
+        localList,
+        user?.role === "business" ? user.email : undefined
+      );
     } catch (err) {
       console.error("Failed to refresh businesses from Supabase:", err);
-      return [];
+      return localList;
     }
   }, [authLoading, user]);
 
@@ -167,6 +300,32 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
   const submitBusiness = useCallback(
     async (input: BusinessSubmissionInput): Promise<Business | null> => {
       const status = input.status ?? "pending";
+      const submittedAt = new Date().toISOString();
+      const reviewedAt =
+        status === "verified" ? input.reviewedAt ?? submittedAt : undefined;
+
+      // Test localStorage quota up front before remote write so huge photo payloads fail cleanly
+      const localPreviewId =
+        input.id ??
+        (typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `local-${Date.now()}`);
+
+      const draftRecord: Business = {
+        ...input,
+        id: localPreviewId,
+        status,
+        submittedAt,
+        reviewedAt,
+      };
+
+      // Probe quota on localStorage["avero_businesses"]
+      const existingLocal = readLocalBusinesses();
+      writeLocalBusinesses([
+        ...existingLocal.filter((b) => b.id !== draftRecord.id),
+        draftRecord,
+      ]);
+
       const created = await insertBusinessRow({
         ownerEmail: input.ownerEmail,
         ownerName: input.ownerName,
@@ -186,8 +345,8 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
         gstNumber: input.gstNumber ?? null,
         licenseDocName: input.licenseDocName ?? null,
         status,
-        submittedAt: new Date().toISOString(),
-        reviewedAt: status === "verified" ? input.reviewedAt ?? new Date().toISOString() : null,
+        submittedAt,
+        reviewedAt: reviewedAt ?? null,
         trustScore: input.trustScore ?? null,
         trustReasons: input.trustReasons ?? null,
         onlineCheckFound: input.onlineCheckFound ?? null,
@@ -197,13 +356,34 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
         verificationSources: input.verificationSources ?? null,
       });
 
-      if (!created) {
-        return null;
+      const finalRecord: Business = created
+        ? {
+            ...draftRecord,
+            ...created,
+            city: input.city,
+            state: input.state,
+            shopBuildingNo: input.shopBuildingNo,
+            floor: input.floor,
+            landmark: input.landmark,
+            operatingHours: input.operatingHours,
+            location: input.location,
+            noGstin: input.noGstin,
+            gstDetails: input.gstDetails,
+            photos: input.photos,
+          }
+        : draftRecord;
+
+      // Remove temporary id entry if Supabase generated its own UUID
+      if (created && created.id !== localPreviewId) {
+        const cleaned = readLocalBusinesses().filter(
+          (b) => b.id !== localPreviewId
+        );
+        writeLocalBusinesses(cleaned);
       }
 
-      setSavedMyBusinessId(created.id);
-      upsertIntoState(created);
-      return created;
+      setSavedMyBusinessId(finalRecord.id);
+      upsertIntoState(finalRecord);
+      return finalRecord;
     },
     [upsertIntoState]
   );
@@ -214,6 +394,28 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
       updatedData: BusinessSubmissionInput
     ): Promise<Business | null> => {
       const nextStatus = updatedData.status ?? "pending";
+      const submittedAt = new Date().toISOString();
+      const reviewedAt =
+        nextStatus === "verified"
+          ? updatedData.reviewedAt ?? submittedAt
+          : undefined;
+
+      const updatedLocal: Business = {
+        ...updatedData,
+        id,
+        status: nextStatus,
+        rejectionReason: undefined,
+        submittedAt,
+        reviewedAt,
+      };
+
+      const existingLocal = readLocalBusinesses();
+      writeLocalBusinesses(
+        existingLocal.some((b) => b.id === id)
+          ? existingLocal.map((b) => (b.id === id ? updatedLocal : b))
+          : [...existingLocal, updatedLocal]
+      );
+
       const updated = await updateBusinessRow(id, {
         ownerEmail: updatedData.ownerEmail,
         ownerName: updatedData.ownerName,
@@ -234,11 +436,8 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
         licenseDocName: updatedData.licenseDocName ?? null,
         status: nextStatus,
         rejectionReason: null,
-        submittedAt: new Date().toISOString(),
-        reviewedAt:
-          nextStatus === "verified"
-            ? updatedData.reviewedAt ?? new Date().toISOString()
-            : null,
+        submittedAt,
+        reviewedAt: reviewedAt ?? null,
         trustScore: updatedData.trustScore ?? null,
         trustReasons: updatedData.trustReasons ?? null,
         onlineCheckFound: updatedData.onlineCheckFound ?? null,
@@ -248,43 +447,82 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
         verificationSources: updatedData.verificationSources ?? null,
       });
 
-      if (!updated) {
-        return null;
-      }
+      const finalRecord: Business = updated
+        ? {
+            ...updatedLocal,
+            ...updated,
+            city: updatedData.city,
+            state: updatedData.state,
+            shopBuildingNo: updatedData.shopBuildingNo,
+            floor: updatedData.floor,
+            landmark: updatedData.landmark,
+            operatingHours: updatedData.operatingHours,
+            location: updatedData.location,
+            noGstin: updatedData.noGstin,
+            gstDetails: updatedData.gstDetails,
+            photos: updatedData.photos,
+          }
+        : updatedLocal;
 
-      setSavedMyBusinessId(updated.id);
-      upsertIntoState(updated);
-      return updated;
+      setSavedMyBusinessId(finalRecord.id);
+      upsertIntoState(finalRecord);
+      return finalRecord;
     },
     [upsertIntoState]
   );
 
   const approveBusiness = useCallback(
     async (id: string) => {
+      const reviewedAt = new Date().toISOString();
       const updated = await updateBusinessRow(id, {
         status: "verified",
         rejectionReason: null,
-        reviewedAt: new Date().toISOString(),
+        reviewedAt,
       });
-      if (updated) {
+      const base =
+        businesses.find((b) => b.id === id) ??
+        readLocalBusinesses().find((b) => b.id === id);
+      if (updated && base) {
+        upsertIntoState(mergeWithLocalExtras(updated, base));
+      } else if (updated) {
         upsertIntoState(updated);
+      } else if (base) {
+        upsertIntoState({
+          ...base,
+          status: "verified",
+          rejectionReason: undefined,
+          reviewedAt,
+        });
       }
     },
-    [upsertIntoState]
+    [businesses, upsertIntoState]
   );
 
   const rejectBusiness = useCallback(
     async (id: string, reason: string) => {
+      const reviewedAt = new Date().toISOString();
       const updated = await updateBusinessRow(id, {
         status: "rejected",
         rejectionReason: reason,
-        reviewedAt: new Date().toISOString(),
+        reviewedAt,
       });
-      if (updated) {
+      const base =
+        businesses.find((b) => b.id === id) ??
+        readLocalBusinesses().find((b) => b.id === id);
+      if (updated && base) {
+        upsertIntoState(mergeWithLocalExtras(updated, base));
+      } else if (updated) {
         upsertIntoState(updated);
+      } else if (base) {
+        upsertIntoState({
+          ...base,
+          status: "rejected",
+          rejectionReason: reason,
+          reviewedAt,
+        });
       }
     },
-    [upsertIntoState]
+    [businesses, upsertIntoState]
   );
 
   const markBusinessPending = useCallback(
@@ -294,21 +532,34 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
         reviewedAt: null,
         rejectionReason: null,
       });
-      if (updated) {
+      const base =
+        businesses.find((b) => b.id === id) ??
+        readLocalBusinesses().find((b) => b.id === id);
+      if (updated && base) {
+        upsertIntoState(mergeWithLocalExtras(updated, base));
+      } else if (updated) {
         upsertIntoState(updated);
+      } else if (base) {
+        upsertIntoState({
+          ...base,
+          status: "pending",
+          reviewedAt: undefined,
+          rejectionReason: undefined,
+        });
       }
     },
-    [upsertIntoState]
+    [businesses, upsertIntoState]
   );
 
   const updateBusinessVerification = useCallback(
     async (id: string, result: VerificationUpdateInput) => {
+      const reviewedAt =
+        result.status === "verified"
+          ? result.reviewedAt || new Date().toISOString()
+          : undefined;
       const updated = await updateBusinessRow(id, {
         status: result.status,
-        reviewedAt:
-          result.status === "verified"
-            ? result.reviewedAt || new Date().toISOString()
-            : null,
+        reviewedAt: reviewedAt ?? null,
         rejectionReason: null,
         trustScore: result.trustScore,
         trustReasons: result.trustReasons,
@@ -318,21 +569,61 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
         verificationSource: result.verificationSource,
         verificationSources: result.verificationSources,
       });
-      if (updated) {
+      const base =
+        businesses.find((b) => b.id === id) ??
+        readLocalBusinesses().find((b) => b.id === id);
+      const localUpdatedFields: Partial<Business> = {
+        status: result.status,
+        reviewedAt,
+        rejectionReason: undefined,
+        trustScore: result.trustScore,
+        trustReasons: result.trustReasons,
+        onlineCheckFound: result.onlineCheckFound,
+        verificationNote: result.verificationNote,
+        verificationCheckedAt: result.verificationCheckedAt,
+        verificationSource: result.verificationSource,
+        verificationSources: result.verificationSources,
+      };
+      if (updated && base) {
+        upsertIntoState(
+          mergeWithLocalExtras(updated, { ...base, ...localUpdatedFields })
+        );
+      } else if (updated) {
         upsertIntoState(updated);
+      } else if (base) {
+        upsertIntoState({ ...base, ...localUpdatedFields });
       }
     },
-    [upsertIntoState]
+    [businesses, upsertIntoState]
   );
 
   const resetBusiness = useCallback(
     async (id: string) => {
       const updated = await resetBusinessRow(id);
-      if (updated) {
+      const base =
+        businesses.find((b) => b.id === id) ??
+        readLocalBusinesses().find((b) => b.id === id);
+      const resetFields: Partial<Business> = {
+        status: "pending",
+        rejectionReason: undefined,
+        reviewedAt: undefined,
+        trustScore: undefined,
+        trustReasons: undefined,
+        onlineCheckFound: undefined,
+        verificationNote: undefined,
+        verificationCheckedAt: undefined,
+        verificationSource: "not_run",
+        verificationSources: undefined,
+      };
+      if (updated && base) {
+        upsertIntoState(mergeWithLocalExtras(updated, { ...base, ...resetFields }));
+      } else if (updated) {
         upsertIntoState(updated);
+      } else if (base) {
+        upsertIntoState({ ...base, ...resetFields });
       }
     },
-    [upsertIntoState]
+    [businesses, upsertIntoState]
   );
 
   const getBusinessByOwner = useCallback(

@@ -6,109 +6,251 @@ import {
   useId,
   useRef,
   useState,
-  type ChangeEvent,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/providers/AuthProvider";
-import { useBusiness, type BusinessSubmissionInput } from "@/providers/BusinessProvider";
+import {
+  useBusiness,
+  type BusinessSubmissionInput,
+} from "@/providers/BusinessProvider";
 import {
   type BusinessCategory,
+  type BusinessLocation,
   type BusinessPriceRange,
+  type GstDetailsRecord,
   CATEGORY_REQUIREMENTS,
 } from "@/lib/businessTypes";
+import { decodeGstin, isValidGstFormat, resolveShopState } from "@/lib/gst";
+import { isDemoMode } from "@/lib/demoMode";
 import {
-  isValidFssai,
-  isValidPhone,
-} from "@/lib/validators";
-import { isValidGstFormat } from "@/lib/gst";
+  evaluateStepNavigation,
+  getStepValidationMessages,
+} from "@/lib/registrationValidation";
 import { runBusinessVerificationCheck } from "@/lib/verifyBusinessClient";
+import { resolveDestinationName } from "@/lib/listings";
 import { interests } from "@/data/interests";
-import { DESTINATIONS } from "@/lib/places-data";
-
-function isOptionalHttpUrl(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return true;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
+import { LocationCard } from "@/components/business/register/LocationCard";
+import { GstinVerificationCard } from "@/components/business/register/GstinVerificationCard";
+import { ShopPhotosStep } from "@/components/business/register/ShopPhotosStep";
+import { VerificationChecklist } from "@/components/business/register/VerificationChecklist";
 
 const DRAFT_STORAGE_KEY = "avero_business_draft";
 
-const AREA_SUGGESTIONS = [
-  "Fort Area, Belagavi",
-  "Khade Bazar, Belagavi",
-  "Camp, Belagavi",
-  "Tilakwadi, Belagavi",
-  "Khasbag, Belagavi",
-  "Belagavi",
-  "Goa",
-  "Hampi",
-  "Mysuru",
-  "Coorg",
-  "Gokarna",
-  "Jaipur",
-  "Udaipur",
-  "Munnar",
-  "Varanasi",
-  "Rishikesh",
-  "Manali",
-];
+const OPERATING_HOURS_PRESETS = [
+  "9:00 AM - 9:00 PM",
+  "10:00 AM - 8:00 PM",
+  "10:00 AM - 6:00 PM",
+  "8:00 AM - 10:00 PM",
+  "24 Hours",
+  "Custom",
+] as const;
 
 type FormState = {
-  // Step 1: Basic details
+  // Step 1: Business Info & Address
   name: string;
-  ownerName: string;
-  phone: string;
   category: BusinessCategory;
-  // Step 2: Location and offering
-  area: string;
-  place: string;
-  address: string;
   priceRange: BusinessPriceRange;
   interestTags: string[];
+  operatingHours: string;
   description: string;
-  // Step 3: Verification details
-  licenseType: string;
-  licenseNumber: string;
+  shopBuildingNo: string;
+  floor: string;
+  area: string;
+  city: string;
+  state: string;
+  landmark: string;
+  address: string;
+  location?: BusinessLocation;
+  // Step 2: Owner & Tax Verification
+  ownerName: string;
+  contactEmail: string;
+  phone: string;
+  websiteLink: string;
   gstNumber: string;
-  licenseDocName: string;
-  licenseDocDataUrl: string;
-  socialLink: string;
-  // Step 4: Review and submit
+  noGstin: boolean;
+  gstDetails?: GstDetailsRecord;
+  gstConfirmed: boolean;
+  // Step 3: Shop Photos
+  photos: string[];
+  // Step 4: Review & Submit
   confirmed: boolean;
 };
 
 const DEFAULT_FORM: FormState = {
   name: "",
-  ownerName: "",
-  phone: "",
   category: "restaurant",
-  area: "",
-  place: "",
-  address: "",
   priceRange: "mid",
   interestTags: [],
+  operatingHours: "10:00 AM - 8:00 PM",
   description: "",
-  licenseType: "FSSAI",
-  licenseNumber: "",
+  shopBuildingNo: "",
+  floor: "",
+  area: "",
+  city: "",
+  state: "",
+  landmark: "",
+  address: "",
+  location: undefined,
+  ownerName: "",
+  contactEmail: "",
+  phone: "",
+  websiteLink: "",
   gstNumber: "",
-  licenseDocName: "",
-  licenseDocDataUrl: "",
-  socialLink: "",
+  noGstin: false,
+  gstDetails: undefined,
+  gstConfirmed: false,
+  photos: [],
   confirmed: false,
 };
+
+type StoredDraft = {
+  ownerEmail: string;
+  currentStep: number;
+  form: FormState;
+};
+
+const STEPS = [
+  {
+    number: 1,
+    title: "Business Info & Address",
+    subtitle: "Name, hours, address & GPS",
+  },
+  {
+    number: 2,
+    title: "Owner & Tax Verification",
+    subtitle: "Owner contact & GSTIN check",
+  },
+  {
+    number: 3,
+    title: "Shop Photos",
+    subtitle: "Storefront, interior & products",
+  },
+  {
+    number: 4,
+    title: "Review & Submit",
+    subtitle: "Checklist & final submission",
+  },
+] as const;
+
+function MissingChip() {
+  return (
+    <span className="inline-flex items-center rounded-full border border-amber/60 bg-amber/20 px-2.5 py-0.5 text-[11px] font-semibold text-teal-navy">
+      Not provided
+    </span>
+  );
+}
+
+function ReviewValue({
+  value,
+  mono = false,
+}: {
+  value?: string;
+  mono?: boolean;
+}) {
+  if (value && value.trim()) {
+    return <span className={mono ? "font-mono" : ""}>{value}</span>;
+  }
+  return <MissingChip />;
+}
 
 function clearDraft() {
   try {
     sessionStorage.removeItem(DRAFT_STORAGE_KEY);
   } catch {
-    // Session storage can be unavailable in private mode or during SSR.
+    // Session storage can be unavailable in private mode or SSR.
   }
+}
+
+function readDraftForOwner(ownerEmail: string): StoredDraft | null {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDraft>;
+    if (
+      !parsed ||
+      typeof parsed.ownerEmail !== "string" ||
+      parsed.ownerEmail.trim().toLowerCase() !== ownerEmail.trim().toLowerCase() ||
+      !parsed.form
+    ) {
+      return null;
+    }
+    const step =
+      typeof parsed.currentStep === "number" &&
+      parsed.currentStep >= 1 &&
+      parsed.currentStep <= 4
+        ? parsed.currentStep
+        : 1;
+    return {
+      ownerEmail: parsed.ownerEmail,
+      currentStep: step,
+      form: { ...DEFAULT_FORM, ...parsed.form },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveDraftForOwner(
+  ownerEmail: string,
+  currentStep: number,
+  form: FormState
+): boolean {
+  try {
+    const payload: StoredDraft = {
+      ownerEmail,
+      currentStep,
+      form,
+    };
+    sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+    return true;
+  } catch {
+    // Fallback without photos if sessionStorage quota is tight
+    try {
+      const compact: StoredDraft = {
+        ownerEmail,
+        currentStep,
+        form: { ...form, photos: [] },
+      };
+      sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore storage unavailable errors
+    }
+    return false;
+  }
+}
+
+function StepIcon({ step }: { step: number }) {
+  if (step === 1) {
+    return (
+      <svg viewBox="0 0 24 24" className="size-4 stroke-current fill-none stroke-2">
+        <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        <polyline points="9 22 9 12 15 12 15 22" />
+      </svg>
+    );
+  }
+  if (step === 2) {
+    return (
+      <svg viewBox="0 0 24 24" className="size-4 stroke-current fill-none stroke-2">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+        <polyline points="9 12 11 14 15 10" />
+      </svg>
+    );
+  }
+  if (step === 3) {
+    return (
+      <svg viewBox="0 0 24 24" className="size-4 stroke-current fill-none stroke-2">
+        <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+        <circle cx="12" cy="13" r="3" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" className="size-4 stroke-current fill-none stroke-2">
+      <path d="M9 11l3 3L22 4" />
+      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+    </svg>
+  );
 }
 
 function BusinessRegisterContent() {
@@ -128,31 +270,27 @@ function BusinessRegisterContent() {
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [fileError, setFileError] = useState<string>("");
   const [submitError, setSubmitError] = useState<string>("");
+  const [draftQuotaWarning, setDraftQuotaWarning] = useState<string>("");
+  const [showTipsDrawer, setShowTipsDrawer] = useState(false);
+  const [demoBannerDismissed, setDemoBannerDismissed] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const formIdentity = useRef<{ user: typeof user; isEditMode: boolean } | null>(
-    null
-  );
 
-  // Form field IDs for accessibility
+  const hydratedIdentity = useRef<string | null>(null);
+
   const businessNameId = useId();
-  const ownerNameId = useId();
-  const phoneId = useId();
-  const areaId = useId();
-  const placeId = useId();
-  const addressId = useId();
+  const hoursId = useId();
+  const customHoursId = useId();
   const descriptionId = useId();
-  const licenseTypeId = useId();
-  const licenseNumberId = useId();
-  const gstNumberId = useId();
-  const socialLinkId = useId();
-  const licenseFileId = useId();
+  const ownerNameId = useId();
+  const emailId = useId();
+  const phoneId = useId();
+  const websiteId = useId();
   const confirmedCheckboxId = useId();
 
   const isLoading = authLoading || businessLoading;
 
-  // Protect route
+  // Route protection
   useEffect(() => {
     if (isLoading) return;
     if (!user || user.role !== "business") {
@@ -164,74 +302,96 @@ function BusinessRegisterContent() {
       router.replace("/business");
       return;
     }
-    if (isEditMode) {
-      // Edit mode is ONLY allowed if listing exists and status is 'rejected'
-      if (!existing || existing.status !== "rejected") {
-        router.replace("/business");
-      }
+    if (isEditMode && (!existing || existing.status !== "rejected")) {
+      router.replace("/business");
     }
   }, [user, isLoading, isEditMode, getBusinessByOwner, router]);
 
-  // Only rejected listings are prefilled; new registrations always start empty.
+  // Initialize form from either rejected listing (edit mode) or saved draft for the logged-in user
   useEffect(() => {
-    if (isLoading) return;
-    if (!user || user.role !== "business") {
-      formIdentity.current = null;
+    if (isLoading || !user || user.role !== "business") {
+      hydratedIdentity.current = null;
       return;
     }
 
-    if (
-      formIdentity.current?.user === user &&
-      formIdentity.current.isEditMode === isEditMode
-    ) {
-      return;
-    }
+    const identityKey = `${user.email.toLowerCase()}::${isEditMode ? "edit" : "new"}`;
+    if (hydratedIdentity.current === identityKey) return;
+    hydratedIdentity.current = identityKey;
 
-    const nextIdentity = { user, isEditMode };
-    formIdentity.current = nextIdentity;
     queueMicrotask(() => {
-      if (formIdentity.current !== nextIdentity) return;
-      setCurrentStep(1);
       setErrors({});
-      setFileError("");
       setSubmitError("");
+      setDraftQuotaWarning("");
       setIsSubmitting(false);
 
       if (isEditMode) {
         const existing = getBusinessByOwner(user.email);
         if (existing && existing.status === "rejected") {
+          setCurrentStep(1);
           setForm({
-            name: existing.name,
-            ownerName: existing.ownerName,
-            phone: existing.phone,
-            category: existing.category,
-            area: existing.area,
-            place: existing.place || "",
-            address: existing.address,
-            priceRange: existing.priceRange,
-            interestTags: existing.interestTags,
-            description: existing.description,
-            licenseType: existing.licenseType,
-            licenseNumber: existing.licenseNumber,
+            name: existing.name || "",
+            category: existing.category || "restaurant",
+            priceRange: existing.priceRange || "mid",
+            interestTags: existing.interestTags || [],
+            operatingHours: existing.operatingHours || "10:00 AM - 8:00 PM",
+            description: existing.description || "",
+            shopBuildingNo: existing.shopBuildingNo || "",
+            floor: existing.floor || "",
+            area: existing.area || "",
+            city: existing.city || existing.place || "",
+            state: existing.state || "",
+            landmark: existing.landmark || "",
+            address: existing.address || "",
+            location: existing.location,
+            ownerName: existing.ownerName || user.name || "",
+            contactEmail: existing.ownerEmail || user.email,
+            phone: existing.phone || "",
+            websiteLink: existing.websiteLink || existing.socialLink || "",
             gstNumber: existing.gstNumber || "",
-            licenseDocName: existing.licenseDocName || "",
-            licenseDocDataUrl: existing.licenseDocDataUrl || "",
-            socialLink: existing.websiteLink || existing.socialLink || "",
+            noGstin: Boolean(existing.noGstin && !existing.gstNumber),
+            gstDetails: existing.gstDetails,
+            gstConfirmed: Boolean(existing.gstDetails?.confirmedByOwner ?? existing.gstNumber),
+            photos: existing.photos || [],
             confirmed: false,
           });
-        } else {
-          setForm(DEFAULT_FORM);
+          return;
         }
+      }
+
+      const savedDraft = readDraftForOwner(user.email);
+      if (savedDraft) {
+        setCurrentStep(savedDraft.currentStep);
+        setForm({
+          ...savedDraft.form,
+          contactEmail: savedDraft.form.contactEmail || user.email,
+          ownerName: savedDraft.form.ownerName || user.name || "",
+        });
       } else {
-        setForm(DEFAULT_FORM);
+        setCurrentStep(1);
+        setForm({
+          ...DEFAULT_FORM,
+          contactEmail: user.email,
+          ownerName: user.name || "",
+        });
       }
     });
   }, [isEditMode, user, isLoading, getBusinessByOwner]);
 
-  function updateForm<K extends keyof FormState>(key: K, value: FormState[K]) {
-    setForm((prev) => {
-      return { ...prev, [key]: value };
-    });
+  // Auto-save draft across steps and browser refresh
+  useEffect(() => {
+    if (isLoading || !user || user.role !== "business" || isEditMode) return;
+    if (!hydratedIdentity.current) return;
+    const savedFully = saveDraftForOwner(user.email, currentStep, form);
+    if (!savedFully && form.photos.length > 0) {
+      queueMicrotask(() =>
+        setDraftQuotaWarning(
+          "Your browser storage is nearly full; photos are kept for this session, or use slightly smaller photos."
+        )
+      );
+    }
+  }, [form, currentStep, user, isLoading, isEditMode]);
+
+  function clearFieldError(key: string) {
     if (errors[key]) {
       setErrors((prev) => {
         const next = { ...prev };
@@ -241,163 +401,52 @@ function BusinessRegisterContent() {
     }
   }
 
-  // Handle category change and auto-set license type
-  function handleCategoryChange(cat: BusinessCategory) {
-    const allowed = CATEGORY_REQUIREMENTS[cat].requiredLicense;
-    const defaultLicense = allowed[0] || "";
-    setForm((prev) => {
-      return {
-        ...prev,
-        category: cat,
-        licenseType: defaultLicense,
-      };
-    });
-    if (errors.category) {
-      setErrors((prev) => {
-        const next = { ...prev };
-        delete next.category;
-        return next;
-      });
-    }
+  function updateForm<K extends keyof FormState>(key: K, value: FormState[K]) {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    clearFieldError(String(key));
   }
 
-  // Handle document upload with 1 MB limit & type checking
-  function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setFileError("");
-    setErrors((prev) => {
-      const next = { ...prev };
-      delete next.licenseDoc;
-      return next;
-    });
-
-    const maxSizeBytes = 1024 * 1024; // 1 MB
-    const allowedTypes = ["image/png", "image/jpeg", "image/jpg", "application/pdf"];
-
-    if (file.size > maxSizeBytes) {
-      setFileError("File is too large. Maximum allowed size is 1 MB.");
-      return;
-    }
-
-    if (!allowedTypes.includes(file.type)) {
-      setFileError("Invalid file type. Please upload a PNG, JPG, or PDF document.");
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      setForm((prev) => {
-        return {
-          ...prev,
-          licenseDocName: file.name,
-          licenseDocDataUrl: result,
-        };
-      });
-    };
-    reader.onerror = () => {
-      setFileError("Failed to read the file. Please try again.");
-    };
-    reader.readAsDataURL(file);
-  }
-
-  function handleRemoveFile() {
-    setFileError("");
-    setForm((prev) => {
-      return {
-        ...prev,
-        licenseDocName: "",
-        licenseDocDataUrl: "",
-      };
-    });
-  }
-
-  // Toggle interest tags
   function toggleInterest(id: string) {
     const exists = form.interestTags.includes(id);
-    const updated = exists
-      ? form.interestTags.filter((i) => i !== id)
+    const nextTags = exists
+      ? form.interestTags.filter((item) => item !== id)
       : [...form.interestTags, id];
-    updateForm("interestTags", updated);
+    updateForm("interestTags", nextTags);
   }
 
-  // Validate current step
+  const isPresetHour = OPERATING_HOURS_PRESETS.some(
+    (preset) => preset !== "Custom" && preset === form.operatingHours
+  );
+
+  // In demo mode, show all step advisory notices cleanly in soft amber without blocking navigation.
+  const fieldNotices = isDemoMode
+    ? getStepValidationMessages(currentStep, form)
+    : errors;
+
   function validateStep(step: number): boolean {
-    const nextErrors: Record<string, string> = {};
-
-    if (step === 1) {
-      if (!form.name.trim()) {
-        nextErrors.name = "Please enter your business name.";
-      }
-      if (!form.ownerName.trim()) {
-        nextErrors.ownerName = "Please enter the owner's full name.";
-      }
-      if (!form.phone.trim()) {
-        nextErrors.phone = "Please enter your phone number.";
-      } else if (!isValidPhone(form.phone)) {
-        nextErrors.phone = "Please enter a valid 10-digit Indian mobile number.";
-      }
-      if (!form.category) {
-        nextErrors.category = "Please select a business category.";
-      }
-    } else if (step === 2) {
-      if (!DESTINATIONS.includes(form.place as (typeof DESTINATIONS)[number])) {
-        nextErrors.place = "Please select a town or place.";
-      }
-      if (!form.area.trim()) {
-        nextErrors.area = "Please enter the neighborhood or city area.";
-      }
-      if (form.interestTags.length < 1) {
-        nextErrors.interestTags = "Please pick at least 1 interest tag.";
-      }
-      if (form.description.trim().length > 200) {
-        nextErrors.description = "Description cannot exceed 200 characters.";
-      }
-    } else if (step === 3) {
-      if (form.licenseNumber.trim() && form.licenseType === "FSSAI") {
-        if (!isValidFssai(form.licenseNumber)) {
-          nextErrors.licenseNumber = "FSSAI number must be 14 digits";
-        }
-      } else if (form.licenseNumber.trim() && form.licenseNumber.trim().length < 5) {
-        nextErrors.licenseNumber = "License number must be at least 5 characters.";
-      }
-
-      if (form.gstNumber.trim() && !isValidGstFormat(form.gstNumber)) {
-        nextErrors.gstNumber = "Please enter a valid GST number.";
-      }
-
-      if (form.socialLink.trim() && !isOptionalHttpUrl(form.socialLink)) {
-        nextErrors.socialLink = "Please enter a valid http:// or https:// link.";
-      }
-    } else if (step === 4) {
-      if (!form.confirmed) {
-        nextErrors.confirmed = "Please confirm that your details are correct.";
-      }
-    }
-
-    setErrors(nextErrors);
-    return Object.keys(nextErrors).length === 0;
+    const evaluation = evaluateStepNavigation(step, form, isDemoMode);
+    setErrors(evaluation.blockingErrors);
+    return evaluation.canProceed;
   }
 
   function handleNext() {
     if (!validateStep(currentStep)) return;
     if (currentStep < 4) {
       setCurrentStep((prev) => prev + 1);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   }
 
-  function handleBack() {
+  function handlePrevious() {
     if (currentStep > 1) {
       setErrors({});
       setCurrentStep((prev) => prev - 1);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   }
 
   async function handleFinalSubmit() {
-    if (!validateStep(4)) return;
-    if (!user) return;
+    if (!validateStep(4) || !user) return;
 
     setIsSubmitting(true);
     setSubmitError("");
@@ -405,10 +454,20 @@ function BusinessRegisterContent() {
     try {
       const cleanName = form.name.trim();
       const cleanArea = form.area.trim();
-      const cleanGst = form.gstNumber.trim()
-        ? form.gstNumber.trim().toUpperCase()
-        : undefined;
-      const cleanLink = form.socialLink.trim() || undefined;
+      const cleanCity = form.city.trim();
+      const resolvedPlace = cleanCity
+        ? resolveDestinationName(cleanCity) ?? cleanCity
+        : "";
+      const inferredShopState =
+        resolveShopState(form.state, cleanCity) ?? form.state.trim();
+      const cleanGst =
+        !form.noGstin && form.gstNumber.trim()
+          ? form.gstNumber.trim().toUpperCase()
+          : undefined;
+      const cleanLink = form.websiteLink.trim() || undefined;
+      const defaultLicenseType =
+        CATEGORY_REQUIREMENTS[form.category]?.requiredLicense[0] ||
+        "Local Trade License";
 
       const baseInput: BusinessSubmissionInput = {
         ownerEmail: user.email,
@@ -417,16 +476,27 @@ function BusinessRegisterContent() {
         phone: form.phone.trim(),
         category: form.category,
         area: cleanArea,
-        place: form.place,
+        place: resolvedPlace || undefined,
+        city: cleanCity || undefined,
+        state: inferredShopState || undefined,
+        shopBuildingNo: form.shopBuildingNo.trim() || undefined,
+        floor: form.floor.trim() || undefined,
+        landmark: form.landmark.trim() || undefined,
+        operatingHours: form.operatingHours.trim() || undefined,
         address: form.address.trim(),
+        location: form.location,
         priceRange: form.priceRange,
         interestTags: form.interestTags,
         description: form.description.trim(),
-        licenseType: form.licenseType,
-        licenseNumber: form.licenseNumber.trim(),
+        licenseType: cleanGst ? "GST Registration" : defaultLicenseType,
+        licenseNumber: cleanGst || (form.noGstin ? "HOME-BIZ" : ""),
         gstNumber: cleanGst,
-        licenseDocName: form.licenseDocName,
-        // Keep licenseDocDataUrl strictly in client form preview state; never send to Supabase.
+        noGstin: form.noGstin,
+        gstDetails:
+          cleanGst && form.gstDetails
+            ? { ...form.gstDetails, confirmedByOwner: form.gstConfirmed }
+            : undefined,
+        photos: form.photos,
         socialLink: cleanLink,
         websiteLink: cleanLink,
         status: "pending",
@@ -460,14 +530,21 @@ function BusinessRegisterContent() {
         phone: form.phone,
         category: form.category,
         area: cleanArea,
+        city: cleanCity,
+        shopState: inferredShopState,
+        operatingHours: form.operatingHours,
         address: form.address,
         priceRange: form.priceRange,
         interestTags: form.interestTags,
         description: form.description,
-        licenseType: form.licenseType,
-        licenseNumber: form.licenseNumber,
-        licenseDocName: form.licenseDocName,
+        licenseType: baseInput.licenseType,
+        licenseNumber: baseInput.licenseNumber,
         gstNumber: cleanGst,
+        noGstin: form.noGstin,
+        gstStatus: form.gstDetails?.status,
+        gstLookupSource: form.gstDetails?.source,
+        hasGps: Boolean(form.location),
+        photoCount: form.photos.length,
         link: cleanLink,
       });
 
@@ -478,8 +555,12 @@ function BusinessRegisterContent() {
       setCurrentStep(1);
       setIsSubmitting(false);
       router.push("/business");
-    } catch {
-      setSubmitError("Could not save your listing. Please try again.");
+    } catch (err) {
+      const msg =
+        err instanceof Error && /quota/i.test(err.message)
+          ? "Browser storage limit exceeded while saving your photos. Please remove a photo and try again."
+          : "Could not save your listing. Please try checking your photos or details and try again.";
+      setSubmitError(msg);
       setIsSubmitting(false);
     }
   }
@@ -492,13 +573,17 @@ function BusinessRegisterContent() {
     );
   }
 
-  const categoryReq = CATEGORY_REQUIREMENTS[form.category];
+  const activeStepMeta = STEPS[currentStep - 1];
+  const decodedGstForReview =
+    !form.noGstin && form.gstNumber.trim()
+      ? decodeGstin(form.gstNumber.trim().toUpperCase())
+      : null;
 
   return (
     <div className="flex min-h-screen flex-col bg-cream text-foreground">
-      {/* Top Header & Progress */}
-      <header className="border-b border-border/50 bg-cream/90 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6 lg:px-8">
+      {/* Top Navbar */}
+      <header className="sticky top-0 z-40 border-b border-border/60 bg-cream/95 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <Link
             href="/business"
             className="flex items-center gap-2.5 transition-opacity hover:opacity-90"
@@ -519,1046 +604,1148 @@ function BusinessRegisterContent() {
               </svg>
             </div>
             <span className="font-serif text-2xl font-semibold tracking-tight text-teal-navy">
-              Avero
+              Avero Partner
             </span>
           </Link>
 
           <div className="flex items-center gap-3">
-            <span className="text-xs font-semibold uppercase tracking-wider text-teal-navy/70">
-              {isEditMode ? "Fix & Resubmit • " : ""}Step {currentStep} of 4
-            </span>
-            <div className="hidden h-2 w-28 overflow-hidden rounded-full bg-secondary sm:block">
-              <div
-                className="h-full rounded-full bg-primary transition-all duration-300"
-                style={{ width: `${(currentStep / 4) * 100}%` }}
-              />
-            </div>
+            {isEditMode && (
+              <span className="hidden rounded-full bg-terracotta/15 px-3 py-1 text-[11px] font-semibold text-terracotta sm:inline-flex">
+                Editing Rejected Listing
+              </span>
+            )}
+            <Link
+              href="/business"
+              className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-semibold text-teal-navy transition-colors hover:bg-secondary"
+            >
+              Status Portal
+            </Link>
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="avero-gradient flex-1 px-4 py-8 sm:px-6 sm:py-12 lg:px-8">
-        <div className="mx-auto max-w-3xl">
-          {/* Mobile Progress Bar */}
-          <div className="mb-6 h-1.5 w-full overflow-hidden rounded-full bg-secondary sm:hidden">
+      <main className="avero-gradient flex-1 px-4 py-6 sm:px-6 sm:py-10 lg:px-8">
+        <div className="mx-auto max-w-6xl">
+          {/* Dismissible Demo Mode Banner */}
+          {isDemoMode && !demoBannerDismissed && (
             <div
-              className="h-full rounded-full bg-primary transition-all duration-300"
-              style={{ width: `${(currentStep / 4) * 100}%` }}
-            />
+              role="status"
+              className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-amber/60 bg-amber/20 px-4 py-3 text-xs font-semibold text-teal-navy shadow-2xs"
+            >
+              <div className="flex items-center gap-2">
+                <svg
+                  viewBox="0 0 24 24"
+                  className="size-4 shrink-0 stroke-current fill-none stroke-2"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M12 16v-4" />
+                  <path d="M12 8h.01" />
+                </svg>
+                <span>
+                  Demo mode: fields are optional so you can preview the full flow.
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss demo notice"
+                onClick={() => setDemoBannerDismissed(true)}
+                className="flex size-7 shrink-0 items-center justify-center rounded-full text-teal-navy transition-colors hover:bg-teal-navy/10 cursor-pointer"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  className="size-4 stroke-current fill-none stroke-2"
+                  aria-hidden="true"
+                >
+                  <path d="m18 6-12 12M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          )}
+
+          {/* Mobile Compact Top Stepper (< lg) */}
+          <div className="mb-5 rounded-2xl border border-border/80 bg-card p-4 shadow-2xs lg:hidden">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-primary">
+                  Step {currentStep} of 4
+                </p>
+                <p className="font-serif text-base font-semibold text-teal-navy">
+                  {activeStepMeta.title}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5" aria-label="Step dots">
+                {STEPS.map((s) => (
+                  <button
+                    key={s.number}
+                    type="button"
+                    disabled={!isDemoMode && s.number > currentStep}
+                    onClick={() => {
+                      if (isDemoMode || s.number < currentStep) {
+                        setErrors({});
+                        setCurrentStep(s.number);
+                      }
+                    }}
+                    aria-label={`Go to step ${s.number}`}
+                    className={`h-2 rounded-full transition-all ${
+                      s.number === currentStep
+                        ? "w-6 bg-primary"
+                        : s.number < currentStep
+                        ? "w-2 bg-teal-navy cursor-pointer"
+                        : isDemoMode
+                        ? "w-2 bg-border hover:bg-teal-navy/40 cursor-pointer"
+                        : "w-2 bg-border"
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
 
-          <section className="relative overflow-hidden rounded-3xl border border-border/80 bg-card p-6 shadow-md sm:p-10">
-            {/* STEP 1: Basic Details */}
-            {currentStep === 1 && (
-              <div>
-                <span className="text-xs font-semibold uppercase tracking-wider text-primary">
-                  {isEditMode ? "Editing Rejected Listing • " : ""}Step 1 of 4
-                </span>
-                <h1 className="mt-1 font-serif text-2xl font-semibold tracking-tight text-teal-navy sm:text-3xl">
-                  Basic business details
-                </h1>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Tell visitors and travelers who you are and what type of service you provide.
-                </p>
+          <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
+            {/* Desktop Left Sidebar Step Rail */}
+            <aside className="hidden w-72 shrink-0 lg:block">
+              <div className="sticky top-24 space-y-4">
+                <nav
+                  aria-label="Registration steps"
+                  className="rounded-3xl border border-border/80 bg-card p-5 shadow-xs"
+                >
+                  <ol className="space-y-1">
+                    {STEPS.map((step, index) => {
+                      const isCompleted = step.number < currentStep;
+                      const isCurrent = step.number === currentStep;
+                      const isUpcoming = step.number > currentStep;
+                      const canClickStep = isDemoMode || isCompleted;
 
-                <div className="mt-6 space-y-5">
-                  {/* Business Name */}
-                  <div>
-                    <label
-                      htmlFor={businessNameId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      Business Name *
-                    </label>
-                    <div
-                      className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
-                        errors.name ? "border-destructive" : "border-border"
-                      }`}
-                    >
-                      <input
-                        id={businessNameId}
-                        type="text"
-                        value={form.name}
-                        onChange={(e) => updateForm("name", e.target.value)}
-                        placeholder="e.g. Annapurna Traditional Thali & Kitchen"
-                        className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                      />
-                    </div>
-                    {errors.name && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.name}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Owner Name */}
-                  <div>
-                    <label
-                      htmlFor={ownerNameId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      Owner Full Name *
-                    </label>
-                    <div
-                      className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
-                        errors.ownerName ? "border-destructive" : "border-border"
-                      }`}
-                    >
-                      <input
-                        id={ownerNameId}
-                        type="text"
-                        value={form.ownerName}
-                        onChange={(e) => updateForm("ownerName", e.target.value)}
-                        placeholder="e.g. Ramesh Joshi"
-                        className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                      />
-                    </div>
-                    {errors.ownerName && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.ownerName}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Phone */}
-                  <div>
-                    <label
-                      htmlFor={phoneId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      Contact Phone Number *
-                    </label>
-                    <div
-                      className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
-                        errors.phone ? "border-destructive" : "border-border"
-                      }`}
-                    >
-                      <input
-                        id={phoneId}
-                        type="tel"
-                        value={form.phone}
-                        onChange={(e) => updateForm("phone", e.target.value)}
-                        placeholder="e.g. 9845012345 or +91 98450 12345"
-                        className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                      />
-                    </div>
-                    {errors.phone && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.phone}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Category Selection Cards */}
-                  <div>
-                    <span className="block text-xs font-semibold uppercase tracking-wider text-teal-navy">
-                      Business Category *
-                    </span>
-                    <div className="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      {/* Restaurant */}
-                      <button
-                        type="button"
-                        onClick={() => handleCategoryChange("restaurant")}
-                        className={`flex items-start gap-3.5 rounded-2xl border-2 p-4 text-left transition-all ${
-                          form.category === "restaurant"
-                            ? "border-primary bg-primary/5 shadow-sm"
-                            : "border-border/80 bg-card hover:border-primary/50"
-                        }`}
-                      >
-                        <div
-                          className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${
-                            form.category === "restaurant"
-                              ? "bg-primary text-primary-foreground"
-                              : "bg-cream text-teal-navy"
-                          }`}
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            className="size-5 stroke-current fill-none stroke-2 stroke-linecap-round stroke-linejoin-round"
-                          >
-                            <path d="M18 2v6a3 3 0 0 1-3 3 3 3 0 0 1-3-3V2" />
-                            <path d="M15 2v18" />
-                            <path d="M7 2v20" />
-                            <path d="M3 7h8" />
-                          </svg>
-                        </div>
-                        <div>
-                          <p className="font-semibold text-teal-navy">Restaurant / Café</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
-                            Eateries, cafes, regional food & bakeries
-                          </p>
-                        </div>
-                      </button>
-
-                      {/* Hotel */}
-                      <button
-                        type="button"
-                        onClick={() => handleCategoryChange("hotel")}
-                        className={`flex items-start gap-3.5 rounded-2xl border-2 p-4 text-left transition-all ${
-                          form.category === "hotel"
-                            ? "border-primary bg-primary/5 shadow-sm"
-                            : "border-border/80 bg-card hover:border-primary/50"
-                        }`}
-                      >
-                        <div
-                          className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${
-                            form.category === "hotel"
-                              ? "bg-primary text-primary-foreground"
-                              : "bg-cream text-teal-navy"
-                          }`}
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            className="size-5 stroke-current fill-none stroke-2 stroke-linecap-round stroke-linejoin-round"
-                          >
-                            <path d="M2 4v16" />
-                            <path d="M2 8h18a2 2 0 0 1 2 2v10" />
-                            <path d="M2 17h20" />
-                            <path d="M6 8v9" />
-                          </svg>
-                        </div>
-                        <div>
-                          <p className="font-semibold text-teal-navy">Hotel / Stay</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
-                            Hotels, heritage stays, homestays, resorts
-                          </p>
-                        </div>
-                      </button>
-
-                      {/* Shop */}
-                      <button
-                        type="button"
-                        onClick={() => handleCategoryChange("shop")}
-                        className={`flex items-start gap-3.5 rounded-2xl border-2 p-4 text-left transition-all ${
-                          form.category === "shop"
-                            ? "border-primary bg-primary/5 shadow-sm"
-                            : "border-border/80 bg-card hover:border-primary/50"
-                        }`}
-                      >
-                        <div
-                          className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${
-                            form.category === "shop"
-                              ? "bg-primary text-primary-foreground"
-                              : "bg-cream text-teal-navy"
-                          }`}
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            className="size-5 stroke-current fill-none stroke-2 stroke-linecap-round stroke-linejoin-round"
-                          >
-                            <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
-                            <path d="M3 6h18" />
-                            <path d="M16 10a4 4 0 0 1-8 0" />
-                          </svg>
-                        </div>
-                        <div>
-                          <p className="font-semibold text-teal-navy">Shop / Handicrafts</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
-                            Artisans, silk, brassware, local souvenirs
-                          </p>
-                        </div>
-                      </button>
-
-                      {/* Guide */}
-                      <button
-                        type="button"
-                        onClick={() => handleCategoryChange("guide")}
-                        className={`flex items-start gap-3.5 rounded-2xl border-2 p-4 text-left transition-all ${
-                          form.category === "guide"
-                            ? "border-primary bg-primary/5 shadow-sm"
-                            : "border-border/80 bg-card hover:border-primary/50"
-                        }`}
-                      >
-                        <div
-                          className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${
-                            form.category === "guide"
-                              ? "bg-primary text-primary-foreground"
-                              : "bg-cream text-teal-navy"
-                          }`}
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            className="size-5 stroke-current fill-none stroke-2 stroke-linecap-round stroke-linejoin-round"
-                          >
-                            <circle cx="12" cy="12" r="10" />
-                            <polygon
-                              points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"
-                              className="fill-current/20"
-                            />
-                          </svg>
-                        </div>
-                        <div>
-                          <p className="font-semibold text-teal-navy">Tour Guide / Activity</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
-                            Guided heritage walks, trails, local experiences
-                          </p>
-                        </div>
-                      </button>
-                    </div>
-                    {errors.category && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.category}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* STEP 2: Location and Offering */}
-            {currentStep === 2 && (
-              <div>
-                <span className="text-xs font-semibold uppercase tracking-wider text-primary">
-                  {isEditMode ? "Editing Rejected Listing • " : ""}Step 2 of 4
-                </span>
-                <h1 className="mt-1 font-serif text-2xl font-semibold tracking-tight text-teal-navy sm:text-3xl">
-                  Location & offering
-                </h1>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Help travelers discover and match your business to their interests.
-                </p>
-
-                <div className="mt-6 space-y-5">
-                  {/* Area */}
-                  <div>
-                    <label
-                      htmlFor={placeId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      Town / place *
-                    </label>
-                    <select
-                      id={placeId}
-                      required
-                      value={form.place}
-                      onChange={(e) => updateForm("place", e.target.value)}
-                      className={`mt-1.5 h-12 w-full rounded-full border bg-cream/60 px-4 text-sm text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-ring/20 ${
-                        errors.place ? "border-destructive" : "border-border"
-                      }`}
-                    >
-                      <option value="">Select a town or place</option>
-                      {DESTINATIONS.map((destination) => (
-                        <option key={destination} value={destination}>
-                          {destination}
-                        </option>
-                      ))}
-                    </select>
-                    {errors.place && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.place}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Area */}
-                  <div>
-                    <label
-                      htmlFor={areaId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      Area / Neighborhood *
-                    </label>
-                    <div
-                      className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
-                        errors.area ? "border-destructive" : "border-border"
-                      }`}
-                    >
-                      <input
-                        id={areaId}
-                        list="area-suggestions-list"
-                        type="text"
-                        value={form.area}
-                        onChange={(e) => updateForm("area", e.target.value)}
-                        placeholder="e.g. Fort Area, Belagavi"
-                        className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                      />
-                      <datalist id="area-suggestions-list">
-                        {AREA_SUGGESTIONS.map((area) => (
-                          <option key={area} value={area} />
-                        ))}
-                      </datalist>
-                    </div>
-                    {errors.area && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.area}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Address */}
-                  <div>
-                    <label
-                      htmlFor={addressId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      Full Address{" "}
-                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
-                        (optional)
-                      </span>
-                    </label>
-                    <div
-                      className={`mt-1.5 flex items-start gap-3 rounded-2xl border bg-cream/60 p-3 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
-                        errors.address ? "border-destructive" : "border-border"
-                      }`}
-                    >
-                      <textarea
-                        id={addressId}
-                        rows={2}
-                        value={form.address}
-                        onChange={(e) => updateForm("address", e.target.value)}
-                        placeholder="Street, landmark, door number, pincode"
-                        className="w-full resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                      />
-                    </div>
-                    {errors.address && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.address}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Price Range */}
-                  <div>
-                    <span className="block text-xs font-semibold uppercase tracking-wider text-teal-navy">
-                      Price Range{" "}
-                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
-                        (optional)
-                      </span>
-                    </span>
-                    <div className="mt-2 grid grid-cols-3 gap-3">
-                      {(
-                        [
-                          { id: "budget", label: "Budget", symbol: "₹", desc: "Economical" },
-                          { id: "mid", label: "Mid-range", symbol: "₹₹", desc: "Moderate" },
-                          { id: "premium", label: "Premium", symbol: "₹₹₹", desc: "Luxury" },
-                        ] as const
-                      ).map((tier) => (
-                        <button
-                          key={tier.id}
-                          type="button"
-                          onClick={() => updateForm("priceRange", tier.id)}
-                          className={`flex flex-col items-center justify-center rounded-2xl border-2 p-3 text-center transition-all ${
-                            form.priceRange === tier.id
-                              ? "border-primary bg-primary/5 shadow-sm"
-                              : "border-border/80 bg-card hover:border-primary/50"
-                          }`}
-                        >
-                          <span className="font-serif text-lg font-bold text-teal-navy">
-                            {tier.symbol}
-                          </span>
-                          <span className="text-xs font-semibold text-foreground">
-                            {tier.label}
-                          </span>
-                          <span className="text-[10px] text-muted-foreground">{tier.desc}</span>
-                        </button>
-                      ))}
-                    </div>
-                    {errors.priceRange && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.priceRange}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Interest Tags */}
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <span className="block text-xs font-semibold uppercase tracking-wider text-teal-navy">
-                        Interest Tags * (pick at least 1)
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        {form.interestTags.length} selected
-                      </span>
-                    </div>
-                    <div className="mt-2.5 flex flex-wrap gap-2">
-                      {interests.map((interest) => {
-                        const isSelected = form.interestTags.includes(interest.id);
-                        return (
+                      return (
+                        <li key={step.number}>
                           <button
-                            key={interest.id}
                             type="button"
-                            onClick={() => toggleInterest(interest.id)}
-                            className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
-                              isSelected
-                                ? "bg-teal-navy text-primary-foreground shadow-sm ring-2 ring-primary"
-                                : "border border-border/80 bg-card text-foreground hover:bg-secondary"
+                            disabled={!canClickStep}
+                            onClick={() => {
+                              if (canClickStep) {
+                                setErrors({});
+                                setCurrentStep(step.number);
+                              }
+                            }}
+                            className={`flex w-full items-start gap-3 rounded-2xl p-2 text-left transition-colors ${
+                              canClickStep ? "hover:bg-cream cursor-pointer" : "cursor-default"
                             }`}
                           >
-                            <span>{interest.label}</span>
-                            {isSelected && (
-                              <svg
-                                viewBox="0 0 24 24"
-                                className="size-3.5 stroke-current fill-none stroke-[2.5]"
+                            <div
+                              className={`flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-all ${
+                                isCompleted
+                                  ? "bg-emerald-600 text-white shadow-2xs"
+                                  : isCurrent
+                                  ? "bg-teal-navy text-primary-foreground shadow-sm ring-4 ring-teal-navy/15"
+                                  : "border border-border bg-cream text-muted-foreground"
+                              }`}
+                            >
+                              {isCompleted ? (
+                                <svg
+                                  viewBox="0 0 24 24"
+                                  className="size-4 stroke-current fill-none stroke-[2.5]"
+                                  aria-hidden="true"
+                                >
+                                  <polyline points="20 6 9 17 4 12" />
+                                </svg>
+                              ) : (
+                                <StepIcon step={step.number} />
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1 pt-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`text-[10px] font-bold uppercase tracking-wider ${
+                                    isCurrent
+                                      ? "text-teal-navy"
+                                      : isCompleted
+                                      ? "text-emerald-700"
+                                      : "text-muted-foreground"
+                                  }`}
+                                >
+                                  Page {step.number} of 4
+                                </span>
+                                {isCompleted && (
+                                  <span className="rounded-full bg-emerald-600/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                    Completed
+                                  </span>
+                                )}
+                              </div>
+                              <p
+                                className={`mt-0.5 text-sm font-semibold ${
+                                  isUpcoming
+                                    ? "text-muted-foreground"
+                                    : "text-teal-navy"
+                                }`}
                               >
-                                <polyline points="20 6 9 17 4 12" />
-                              </svg>
-                            )}
+                                {step.title}
+                              </p>
+                              <p className="text-[11px] text-muted-foreground">
+                                {step.subtitle}
+                              </p>
+                            </div>
                           </button>
-                        );
-                      })}
-                    </div>
-                    {errors.interestTags && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.interestTags}
-                      </p>
-                    )}
-                  </div>
 
-                  {/* Short Description with live counter */}
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <label
-                        htmlFor={descriptionId}
-                        className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                      >
-                        Short Description{" "}
-                        <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
-                          (optional)
-                        </span>
-                      </label>
-                      <span
-                        className={`text-xs ${
-                          form.description.length > 200
-                            ? "font-semibold text-destructive"
-                            : "text-muted-foreground"
-                        }`}
-                      >
-                        {form.description.length} / 200
-                      </span>
-                    </div>
-                    <div
-                      className={`mt-1.5 flex items-start gap-3 rounded-2xl border bg-cream/60 p-3 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
-                        errors.description ? "border-destructive" : "border-border"
-                      }`}
-                    >
-                      <textarea
-                        id={descriptionId}
-                        rows={3}
-                        maxLength={200}
-                        value={form.description}
-                        onChange={(e) => updateForm("description", e.target.value)}
-                        placeholder="Tell visitors what makes your place special, special dishes, signature crafts, or experiences..."
-                        className="w-full resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                      />
-                    </div>
-                    {errors.description && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.description}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
+                          {index < STEPS.length - 1 && (
+                            <div className="my-0.5 ml-6 h-4 w-0.5 rounded-full bg-border/80" />
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </nav>
 
-            {/* STEP 3: Verification Details */}
-            {currentStep === 3 && (
-              <div>
-                <span className="text-xs font-semibold uppercase tracking-wider text-primary">
-                  {isEditMode ? "Editing Rejected Listing • " : ""}Step 3 of 4
-                </span>
-                <h1 className="mt-1 font-serif text-2xl font-semibold tracking-tight text-teal-navy sm:text-3xl">
-                  Verification details
-                </h1>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Provide licensing details and web presence for verification.
-                </p>
-
-                {/* Verification Notice */}
-                <div className="mt-4 flex items-center gap-3 rounded-2xl border border-teal-navy/20 bg-teal-navy/5 p-3.5 text-teal-navy">
+                {/* Verification Requirements Card (Screenshot-inspired helper) */}
+                <button
+                  type="button"
+                  onClick={() => setShowTipsDrawer((prev) => !prev)}
+                  className="flex w-full items-center justify-between rounded-2xl border border-teal-navy/25 bg-card px-4 py-3 text-left text-xs font-semibold text-teal-navy shadow-2xs transition-colors hover:bg-cream cursor-pointer"
+                >
+                  <span>Documents required for Verification</span>
                   <svg
                     viewBox="0 0 24 24"
-                    className="size-5 shrink-0 stroke-current fill-none stroke-2 stroke-linecap-round stroke-linejoin-round"
+                    className={`size-4 stroke-current fill-none stroke-2 transition-transform ${
+                      showTipsDrawer ? "rotate-90" : ""
+                    }`}
+                    aria-hidden="true"
                   >
-                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                    <path d="m9 12 2 2 4-4" />
+                    <path d="m9 18 6-6-6-6" />
                   </svg>
-                  <p className="text-xs font-medium leading-relaxed">
-                    These details can help with automatic verification.
+                </button>
+
+                {showTipsDrawer && (
+                  <div className="rounded-2xl border border-border/80 bg-card p-4 text-xs text-muted-foreground shadow-2xs space-y-2">
+                    <p className="font-semibold text-teal-navy">
+                      Keep these handy for fast verification:
+                    </p>
+                    <ul className="list-disc space-y-1 pl-4">
+                      <li>15-digit GSTIN (or tick small home business)</li>
+                      <li>Shop GPS coordinates (at your storefront)</li>
+                      <li>3–6 clear photos (signboard, interior, products)</li>
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </aside>
+
+            {/* Right Main Form Column */}
+            <div className="min-w-0 flex-1 space-y-5">
+              {/* Top Heading + Dot Pill Progress */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 className="font-serif text-2xl font-bold tracking-tight text-teal-navy sm:text-3xl">
+                    {isEditMode ? "Fix & Resubmit Listing" : "Business Registration"}
+                  </h1>
+                  <p className="mt-0.5 text-sm text-muted-foreground">
+                    {activeStepMeta.subtitle}
                   </p>
                 </div>
 
-                <div className="mt-6 space-y-5">
-                  {/* License Type */}
-                  <div>
-                    <label
-                      htmlFor={licenseTypeId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      License Type{" "}
-                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
-                        (optional)
-                      </span>
-                    </label>
-                    {categoryReq.requiredLicense.length === 1 ? (
-                      <div className="mt-1.5 flex h-12 items-center rounded-full border border-border bg-muted/40 px-4 text-sm font-medium text-foreground">
-                        {categoryReq.requiredLicense[0]}
-                      </div>
-                    ) : (
-                      <select
-                        id={licenseTypeId}
-                        value={form.licenseType}
-                        onChange={(e) => updateForm("licenseType", e.target.value)}
-                        className="mt-1.5 flex h-12 w-full items-center rounded-full border border-border bg-cream/60 px-4 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20"
-                      >
-                        {categoryReq.requiredLicense.map((lic) => (
-                          <option key={lic} value={lic}>
-                            {lic}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    {errors.licenseType && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.licenseType}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* License Number */}
-                  <div>
-                    <label
-                      htmlFor={licenseNumberId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      {form.licenseType} Number{" "}
-                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
-                        (optional)
-                      </span>
-                    </label>
-                    <div
-                      className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
-                        errors.licenseNumber ? "border-destructive" : "border-border"
-                      }`}
-                    >
-                      <input
-                        id={licenseNumberId}
-                        type="text"
-                        value={form.licenseNumber}
-                        onChange={(e) => updateForm("licenseNumber", e.target.value)}
-                        placeholder={
-                          form.licenseType === "FSSAI"
-                            ? "14-digit FSSAI number (e.g. 11223344556677)"
-                            : "Enter license / registration number"
-                        }
-                        className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+                <div
+                  aria-label={`Page ${currentStep} of 4`}
+                  className="hidden items-center gap-2.5 rounded-full border border-border/80 bg-card px-3.5 py-2 shadow-2xs sm:inline-flex"
+                >
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Page
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {STEPS.map((s) => (
+                      <span
+                        key={s.number}
+                        className={`h-2 rounded-full transition-all ${
+                          s.number === currentStep
+                            ? "w-5 bg-primary"
+                            : s.number < currentStep
+                            ? "w-2 bg-emerald-600"
+                            : "w-2 bg-border"
+                        }`}
                       />
-                    </div>
-                    {errors.licenseNumber && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.licenseNumber}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* GST Number (optional) */}
-                  <div>
-                    <label
-                      htmlFor={gstNumberId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      GST Number{" "}
-                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
-                        (optional)
-                      </span>
-                    </label>
-                    <div
-                      className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
-                        errors.gstNumber ? "border-destructive" : "border-border"
-                      }`}
-                    >
-                      <input
-                        id={gstNumberId}
-                        type="text"
-                        value={form.gstNumber}
-                        onChange={(e) => updateForm("gstNumber", e.target.value.toUpperCase())}
-                        placeholder="e.g. 29ABCDE1234F1Z5"
-                        className="h-full min-w-0 flex-1 bg-transparent text-sm uppercase text-foreground outline-none placeholder:text-muted-foreground"
-                      />
-                    </div>
-                    {errors.gstNumber && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.gstNumber}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Document Upload */}
-                  <div>
-                    <label
-                      htmlFor={licenseFileId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      Upload License Document{" "}
-                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
-                        (optional)
-                      </span>{" "}
-                      (PNG, JPG, or PDF, max 1 MB)
-                    </label>
-
-                    {form.licenseDocName ? (
-                      <div className="mt-2 flex items-center justify-between rounded-2xl border border-border bg-card p-3.5 shadow-sm">
-                        <div className="flex items-center gap-2.5 overflow-hidden">
-                          <svg
-                            viewBox="0 0 24 24"
-                            className="size-5 shrink-0 text-primary stroke-current fill-none stroke-2"
-                          >
-                            <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
-                            <polyline points="14 2 14 8 20 8" />
-                          </svg>
-                          <span className="truncate text-xs font-medium text-foreground">
-                            {form.licenseDocName}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleRemoveFile}
-                          className="ml-3 inline-flex shrink-0 items-center rounded-lg border border-destructive/30 px-2.5 py-1 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 cursor-pointer"
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="mt-2">
-                        <input
-                          id={licenseFileId}
-                          type="file"
-                          accept=".png,.jpg,.jpeg,.pdf"
-                          onChange={handleFileUpload}
-                          className="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-full file:border-0 file:bg-teal-navy file:px-4 file:py-2.5 file:text-xs file:font-semibold file:text-primary-foreground hover:file:opacity-90 cursor-pointer"
-                        />
-                      </div>
-                    )}
-                    {fileError && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {fileError}
-                      </p>
-                    )}
-                    {errors.licenseDoc && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.licenseDoc}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Website or Instagram Link (Optional) */}
-                  <div>
-                    <label
-                      htmlFor={socialLinkId}
-                      className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
-                    >
-                      Website or Instagram link{" "}
-                      <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
-                        (optional)
-                      </span>
-                    </label>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      Your website, Instagram, Facebook, or Google Maps link
-                    </p>
-                    <div
-                      className={`mt-1.5 flex h-12 items-center gap-3 rounded-full border bg-cream/60 px-4 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/20 ${
-                        errors.socialLink ? "border-destructive" : "border-border"
-                      }`}
-                    >
-                      <input
-                        id={socialLinkId}
-                        type="url"
-                        value={form.socialLink}
-                        onChange={(e) => updateForm("socialLink", e.target.value)}
-                        placeholder="https://yourwebsite.com or https://instagram.com/mybusiness"
-                        className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                      />
-                    </div>
-                    {errors.socialLink && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.socialLink}
-                      </p>
-                    )}
+                    ))}
                   </div>
                 </div>
               </div>
-            )}
 
-            {/* STEP 4: Review and Submit */}
-            {currentStep === 4 && (
-              <div>
-                <span className="text-xs font-semibold uppercase tracking-wider text-primary">
-                  {isEditMode ? "Editing Rejected Listing • " : ""}Step 4 of 4
-                </span>
-                <h1 className="mt-1 font-serif text-2xl font-semibold tracking-tight text-teal-navy sm:text-3xl">
-                  Review & {isEditMode ? "resubmit" : "submit"}
-                </h1>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Please review your details before submitting for verification.
-                </p>
+              {draftQuotaWarning && (
+                <div
+                  role="status"
+                  className="rounded-2xl border border-amber/60 bg-amber/15 px-4 py-3 text-xs font-medium text-teal-navy"
+                >
+                  {draftQuotaWarning}
+                </div>
+              )}
 
-                <div className="mt-6 space-y-6">
-                  {/* Section 1: Basic Details */}
-                  <div className="rounded-2xl border border-border/80 bg-cream/30 p-5">
+              {/* STEP 1: Business Info & Address */}
+              {currentStep === 1 && (
+                <div className="space-y-5">
+                  <section className="rounded-3xl border border-border/80 bg-card p-6 shadow-xs sm:p-7">
+                    <div className="flex items-start gap-3 border-b border-border/60 pb-4">
+                      <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
+                        <svg
+                          viewBox="0 0 24 24"
+                          className="size-5 stroke-current fill-none stroke-2"
+                          aria-hidden="true"
+                        >
+                          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                          <polyline points="9 22 9 12 15 12 15 22" />
+                        </svg>
+                      </div>
+                      <div>
+                        <h2 className="font-serif text-lg font-semibold text-teal-navy">
+                          Business Information
+                        </h2>
+                        <p className="text-xs text-muted-foreground">
+                          Customers and travellers will see your store name, hours, and interests.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-5 space-y-5">
+                      {/* Business Name */}
+                      <div>
+                        <label
+                          htmlFor={businessNameId}
+                          className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
+                        >
+                          Business Name *
+                        </label>
+                        <input
+                          id={businessNameId}
+                          type="text"
+                          value={form.name}
+                          onChange={(e) => updateForm("name", e.target.value)}
+                          placeholder="e.g. Annapurna Traditional Thali & Kitchen"
+                          className={`mt-1.5 h-11 w-full rounded-2xl border bg-cream/60 px-4 text-sm text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-ring/20 ${
+                            fieldNotices.name
+                              ? isDemoMode
+                                ? "border-amber"
+                                : "border-destructive"
+                              : "border-border"
+                          }`}
+                        />
+                        {fieldNotices.name && (
+                          <p
+                            role={isDemoMode ? undefined : "alert"}
+                            className={`pt-1 text-xs ${
+                              isDemoMode ? "font-medium text-teal-navy/85" : "text-destructive"
+                            }`}
+                          >
+                            {isDemoMode ? `Required in live mode: ${fieldNotices.name}` : fieldNotices.name}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Category */}
+                      <div>
+                        <span className="block text-xs font-semibold uppercase tracking-wider text-teal-navy">
+                          Business Category *
+                        </span>
+                        <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          {(
+                            [
+                              {
+                                id: "restaurant",
+                                title: "Restaurant / Café",
+                                desc: "Eateries, cafes & regional food",
+                              },
+                              {
+                                id: "hotel",
+                                title: "Hotel / Homestay",
+                                desc: "Hotels, heritage stays & resorts",
+                              },
+                              {
+                                id: "shop",
+                                title: "Shop / Artisan",
+                                desc: "Artisans, handlooms & local stores",
+                              },
+                              {
+                                id: "guide",
+                                title: "Tour Guide / Activity",
+                                desc: "Guided walks & local experiences",
+                              },
+                            ] as const
+                          ).map((cat) => {
+                            const selected = form.category === cat.id;
+                            return (
+                              <button
+                                key={cat.id}
+                                type="button"
+                                onClick={() => updateForm("category", cat.id)}
+                                className={`flex items-start gap-3 rounded-2xl border-2 p-3.5 text-left transition-all cursor-pointer ${
+                                  selected
+                                    ? "border-primary bg-primary/5 shadow-2xs"
+                                    : "border-border/80 bg-cream/40 hover:border-primary/50"
+                                }`}
+                              >
+                                <span
+                                  className={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
+                                    selected
+                                      ? "bg-primary text-primary-foreground"
+                                      : "bg-card text-teal-navy border border-border"
+                                  }`}
+                                >
+                                  {selected ? "✓" : cat.title[0]}
+                                </span>
+                                <div>
+                                  <p className="text-sm font-semibold text-teal-navy">
+                                    {cat.title}
+                                  </p>
+                                  <p className="text-[11px] text-muted-foreground">
+                                    {cat.desc}
+                                  </p>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Price Range + Operating Hours */}
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                          <span className="block text-xs font-semibold uppercase tracking-wider text-teal-navy">
+                            Price Range
+                          </span>
+                          <div className="mt-1.5 grid grid-cols-3 gap-2">
+                            {(
+                              [
+                                { id: "budget", symbol: "₹", label: "Budget" },
+                                { id: "mid", symbol: "₹₹", label: "Mid" },
+                                { id: "premium", symbol: "₹₹₹", label: "Premium" },
+                              ] as const
+                            ).map((tier) => (
+                              <button
+                                key={tier.id}
+                                type="button"
+                                onClick={() => updateForm("priceRange", tier.id)}
+                                className={`flex flex-col items-center rounded-2xl border-2 py-2 text-center transition-all cursor-pointer ${
+                                  form.priceRange === tier.id
+                                    ? "border-primary bg-primary/5"
+                                    : "border-border/80 bg-cream/40 hover:border-primary/40"
+                                }`}
+                              >
+                                <span className="font-serif text-sm font-bold text-teal-navy">
+                                  {tier.symbol}
+                                </span>
+                                <span className="text-[10px] font-medium text-muted-foreground">
+                                  {tier.label}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor={hoursId}
+                            className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
+                          >
+                            Operating Hours *
+                          </label>
+                          <select
+                            id={hoursId}
+                            value={isPresetHour ? form.operatingHours : "Custom"}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === "Custom") {
+                                updateForm(
+                                  "operatingHours",
+                                  isPresetHour ? "" : form.operatingHours
+                                );
+                              } else {
+                                updateForm("operatingHours", val);
+                              }
+                            }}
+                            className="mt-1.5 h-11 w-full rounded-2xl border border-border bg-cream/60 px-3.5 text-sm text-foreground outline-none focus:border-primary"
+                          >
+                            {OPERATING_HOURS_PRESETS.map((preset) => (
+                              <option key={preset} value={preset}>
+                                {preset}
+                              </option>
+                            ))}
+                          </select>
+                          {!isPresetHour && (
+                            <input
+                              id={customHoursId}
+                              type="text"
+                              value={form.operatingHours}
+                              onChange={(e) =>
+                                updateForm("operatingHours", e.target.value)
+                              }
+                              placeholder="e.g. 9:30 AM - 9:30 PM (Closed Mon)"
+                              className="mt-2 h-10 w-full rounded-xl border border-border bg-cream/60 px-3 text-xs text-foreground outline-none focus:border-primary"
+                            />
+                          )}
+                          {fieldNotices.operatingHours && (
+                            <p
+                              role={isDemoMode ? undefined : "alert"}
+                              className={`pt-1 text-xs ${
+                                isDemoMode ? "font-medium text-teal-navy/85" : "text-destructive"
+                              }`}
+                            >
+                              {isDemoMode
+                                ? `Required in live mode: ${fieldNotices.operatingHours}`
+                                : fieldNotices.operatingHours}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Shared Interest Tags */}
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <span className="block text-xs font-semibold uppercase tracking-wider text-teal-navy">
+                            Interest Tags * (pick at least 1)
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            {form.interestTags.length} selected
+                          </span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {interests.map((interest) => {
+                            const selected = form.interestTags.includes(interest.id);
+                            return (
+                              <button
+                                key={interest.id}
+                                type="button"
+                                onClick={() => toggleInterest(interest.id)}
+                                className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all cursor-pointer ${
+                                  selected
+                                    ? "bg-teal-navy text-primary-foreground shadow-2xs ring-2 ring-primary"
+                                    : "border border-border/80 bg-cream/50 text-foreground hover:bg-secondary"
+                                }`}
+                              >
+                                <span>{interest.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {fieldNotices.interestTags && (
+                          <p
+                            role={isDemoMode ? undefined : "alert"}
+                            className={`pt-1.5 text-xs ${
+                              isDemoMode ? "font-medium text-teal-navy/85" : "text-destructive"
+                            }`}
+                          >
+                            {isDemoMode
+                              ? `Required in live mode: ${fieldNotices.interestTags}`
+                              : fieldNotices.interestTags}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Short Description (optional) */}
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <label
+                            htmlFor={descriptionId}
+                            className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
+                          >
+                            Short Description{" "}
+                            <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
+                              (optional)
+                            </span>
+                          </label>
+                          <span className="text-xs text-muted-foreground">
+                            {form.description.length} / 200
+                          </span>
+                        </div>
+                        <textarea
+                          id={descriptionId}
+                          rows={2}
+                          maxLength={200}
+                          value={form.description}
+                          onChange={(e) =>
+                            updateForm("description", e.target.value)
+                          }
+                          placeholder="What makes your shop, dishes, crafts, or stay special?"
+                          className="mt-1.5 w-full resize-none rounded-2xl border border-border bg-cream/60 p-3 text-sm text-foreground outline-none focus:border-primary"
+                        />
+                      </div>
+                    </div>
+                  </section>
+
+                  <LocationCard
+                    shopBuildingNo={form.shopBuildingNo}
+                    floor={form.floor}
+                    area={form.area}
+                    city={form.city}
+                    state={form.state}
+                    landmark={form.landmark}
+                    address={form.address}
+                    location={form.location}
+                    errors={fieldNotices}
+                    demoMode={isDemoMode}
+                    onChangeField={(field, val) => updateForm(field, val)}
+                    onChangeLocation={(loc) => updateForm("location", loc)}
+                  />
+                </div>
+              )}
+
+              {/* STEP 2: Owner & Tax Verification */}
+              {currentStep === 2 && (
+                <div className="space-y-5">
+                  <section className="rounded-3xl border border-border/80 bg-card p-6 shadow-xs sm:p-7">
+                    <div className="flex items-start gap-3 border-b border-border/60 pb-4">
+                      <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-teal-navy/10 text-teal-navy">
+                        <svg
+                          viewBox="0 0 24 24"
+                          className="size-5 stroke-current fill-none stroke-2"
+                          aria-hidden="true"
+                        >
+                          <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                          <circle cx="12" cy="7" r="4" />
+                        </svg>
+                      </div>
+                      <div>
+                        <h2 className="font-serif text-lg font-semibold text-teal-navy">
+                          Owner &amp; Contact
+                        </h2>
+                        <p className="text-xs text-muted-foreground">
+                          Avero uses this information for official verification and traveller inquiries.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor={ownerNameId}
+                          className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
+                        >
+                          Owner Name *
+                        </label>
+                        <input
+                          id={ownerNameId}
+                          type="text"
+                          value={form.ownerName}
+                          onChange={(e) =>
+                            updateForm("ownerName", e.target.value)
+                          }
+                          placeholder="Full name"
+                          className={`mt-1.5 h-11 w-full rounded-2xl border bg-cream/60 px-4 text-sm text-foreground outline-none focus:border-primary ${
+                            fieldNotices.ownerName
+                              ? isDemoMode
+                                ? "border-amber"
+                                : "border-destructive"
+                              : "border-border"
+                          }`}
+                        />
+                        {fieldNotices.ownerName && (
+                          <p
+                            role={isDemoMode ? undefined : "alert"}
+                            className={`pt-1 text-xs ${
+                              isDemoMode ? "font-medium text-teal-navy/85" : "text-destructive"
+                            }`}
+                          >
+                            {isDemoMode ? `Required in live mode: ${fieldNotices.ownerName}` : fieldNotices.ownerName}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={emailId}
+                          className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
+                        >
+                          Email ID *
+                        </label>
+                        <input
+                          id={emailId}
+                          type="email"
+                          value={form.contactEmail}
+                          onChange={(e) =>
+                            updateForm("contactEmail", e.target.value)
+                          }
+                          placeholder="owner@business.com"
+                          className={`mt-1.5 h-11 w-full rounded-2xl border bg-cream/60 px-4 text-sm text-foreground outline-none focus:border-primary ${
+                            fieldNotices.contactEmail
+                              ? isDemoMode
+                                ? "border-amber"
+                                : "border-destructive"
+                              : "border-border"
+                          }`}
+                        />
+                        {fieldNotices.contactEmail && (
+                          <p
+                            role={isDemoMode ? undefined : "alert"}
+                            className={`pt-1 text-xs ${
+                              isDemoMode ? "font-medium text-teal-navy/85" : "text-destructive"
+                            }`}
+                          >
+                            {isDemoMode ? `Required in live mode: ${fieldNotices.contactEmail}` : fieldNotices.contactEmail}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={phoneId}
+                          className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
+                        >
+                          Phone Number *
+                        </label>
+                        <input
+                          id={phoneId}
+                          type="tel"
+                          value={form.phone}
+                          onChange={(e) => updateForm("phone", e.target.value)}
+                          placeholder="e.g. 9845012345"
+                          className={`mt-1.5 h-11 w-full rounded-2xl border bg-cream/60 px-4 text-sm text-foreground outline-none focus:border-primary ${
+                            fieldNotices.phone
+                              ? isDemoMode
+                                ? "border-amber"
+                                : "border-destructive"
+                              : "border-border"
+                          }`}
+                        />
+                        {fieldNotices.phone && (
+                          <p
+                            role={isDemoMode ? undefined : "alert"}
+                            className={`pt-1 text-xs ${
+                              isDemoMode ? "font-medium text-teal-navy/85" : "text-destructive"
+                            }`}
+                          >
+                            {isDemoMode ? `Required in live mode: ${fieldNotices.phone}` : fieldNotices.phone}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={websiteId}
+                          className="block text-xs font-semibold uppercase tracking-wider text-teal-navy"
+                        >
+                          Website / Social Link{" "}
+                          <span className="ml-1 text-[10px] font-medium normal-case tracking-normal text-muted-foreground">
+                            (optional)
+                          </span>
+                        </label>
+                        <input
+                          id={websiteId}
+                          type="url"
+                          value={form.websiteLink}
+                          onChange={(e) =>
+                            updateForm("websiteLink", e.target.value)
+                          }
+                          placeholder="https://yourwebsite.com"
+                          className={`mt-1.5 h-11 w-full rounded-2xl border bg-cream/60 px-4 text-sm text-foreground outline-none focus:border-primary ${
+                            fieldNotices.websiteLink
+                              ? isDemoMode
+                                ? "border-amber"
+                                : "border-destructive"
+                              : "border-border"
+                          }`}
+                        />
+                        {fieldNotices.websiteLink && (
+                          <p
+                            role={isDemoMode ? undefined : "alert"}
+                            className={`pt-1 text-xs ${
+                              isDemoMode ? "font-medium text-teal-navy/85" : "text-destructive"
+                            }`}
+                          >
+                            {isDemoMode ? `Required in live mode: ${fieldNotices.websiteLink}` : fieldNotices.websiteLink}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </section>
+
+                  <GstinVerificationCard
+                    gstNumber={form.gstNumber}
+                    noGstin={form.noGstin}
+                    gstDetails={form.gstDetails}
+                    gstConfirmed={form.gstConfirmed}
+                    shopCity={form.city}
+                    shopState={form.state}
+                    error={fieldNotices.gstNumber}
+                    confirmError={fieldNotices.gstConfirmed}
+                    demoMode={isDemoMode}
+                    onChangeGstNumber={(val) => {
+                      updateForm("gstNumber", val);
+                      updateForm("gstConfirmed", false);
+                    }}
+                    onToggleNoGstin={(checked) => {
+                      setForm((prev) => ({
+                        ...prev,
+                        noGstin: checked,
+                        gstNumber: checked ? "" : prev.gstNumber,
+                        gstDetails: checked ? undefined : prev.gstDetails,
+                        gstConfirmed: false,
+                      }));
+                      clearFieldError("gstNumber");
+                      clearFieldError("gstConfirmed");
+                    }}
+                    onChangeGstDetails={(details) =>
+                      updateForm("gstDetails", details)
+                    }
+                    onToggleConfirm={(checked) =>
+                      updateForm("gstConfirmed", checked)
+                    }
+                  />
+                </div>
+              )}
+
+              {/* STEP 3: Shop Photos */}
+              {currentStep === 3 && (
+                <ShopPhotosStep
+                  photos={form.photos}
+                  error={fieldNotices.photos}
+                  demoMode={isDemoMode}
+                  onChangePhotos={(nextPhotos) =>
+                    updateForm("photos", nextPhotos)
+                  }
+                />
+              )}
+
+              {/* STEP 4: Review & Submit */}
+              {currentStep === 4 && (
+                <div className="space-y-5">
+                  <VerificationChecklist
+                    gstNumber={form.gstNumber}
+                    noGstin={form.noGstin}
+                    gstDetails={form.gstDetails}
+                    city={form.city}
+                    area={form.area}
+                    state={form.state}
+                    location={form.location}
+                    photosCount={form.photos.length}
+                    mode="preview"
+                  />
+
+                  {/* Summary Cards */}
+                  <section className="rounded-3xl border border-border/80 bg-card p-6 shadow-xs sm:p-7 space-y-5">
                     <div className="flex items-center justify-between border-b border-border/60 pb-3">
-                      <h2 className="font-serif text-base font-semibold text-teal-navy">
-                        1. Basic Details
+                      <h2 className="font-serif text-lg font-semibold text-teal-navy">
+                        1. Business Info &amp; Address
                       </h2>
                       <button
                         type="button"
                         onClick={() => setCurrentStep(1)}
-                        className="text-xs font-semibold text-primary underline-offset-2 hover:underline cursor-pointer"
+                        className="text-xs font-semibold text-primary hover:underline cursor-pointer"
                       >
                         Edit
                       </button>
                     </div>
-                    <dl className="mt-3 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
+                    <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
                       <div>
                         <dt className="text-muted-foreground">Business Name</dt>
-                        <dd className="font-medium text-foreground">{form.name}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">Owner Name</dt>
-                        <dd className="font-medium text-foreground">{form.ownerName}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">Contact Phone</dt>
-                        <dd className="font-medium text-foreground">{form.phone}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">Category</dt>
-                        <dd className="font-medium capitalize text-foreground">
-                          {form.category}
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
-
-                  {/* Section 2: Location and Offering */}
-                  <div className="rounded-2xl border border-border/80 bg-cream/30 p-5">
-                    <div className="flex items-center justify-between border-b border-border/60 pb-3">
-                      <h2 className="font-serif text-base font-semibold text-teal-navy">
-                        2. Location & Offering
-                      </h2>
-                      <button
-                        type="button"
-                        onClick={() => setCurrentStep(2)}
-                        className="text-xs font-semibold text-primary underline-offset-2 hover:underline cursor-pointer"
-                      >
-                        Edit
-                      </button>
-                    </div>
-                    <dl className="mt-3 space-y-2.5 text-xs">
-                      <div>
-                        <dt className="text-muted-foreground">Town / place</dt>
-                        <dd className="font-medium text-foreground">{form.place}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">Area</dt>
-                        <dd className="font-medium text-foreground">{form.area}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">Address</dt>
-                        <dd className="font-medium text-foreground">
-                          {form.address || "Not provided"}
+                        <dd className="mt-0.5 font-semibold text-teal-navy">
+                          <ReviewValue value={form.name} />
                         </dd>
                       </div>
                       <div>
-                        <dt className="text-muted-foreground">Price Range</dt>
-                        <dd className="font-medium capitalize text-foreground">
-                          {form.priceRange}
+                        <dt className="text-muted-foreground">Category &amp; Price</dt>
+                        <dd className="mt-0.5 font-medium capitalize text-foreground">
+                          {form.category} • {form.priceRange}
                         </dd>
                       </div>
                       <div>
+                        <dt className="text-muted-foreground">Operating Hours</dt>
+                        <dd className="mt-0.5 font-medium text-foreground">
+                          <ReviewValue value={form.operatingHours} />
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted-foreground">Shop / Area / City</dt>
+                        <dd className="mt-0.5 font-medium text-foreground">
+                          <ReviewValue
+                            value={[
+                              form.shopBuildingNo,
+                              form.floor,
+                              form.area,
+                              form.city,
+                              form.state,
+                            ]
+                              .filter(Boolean)
+                              .join(", ")}
+                          />
+                        </dd>
+                      </div>
+                      <div className="sm:col-span-2">
                         <dt className="text-muted-foreground">Interest Tags</dt>
                         <dd className="mt-1 flex flex-wrap gap-1.5">
-                          {form.interestTags.map((tag) => (
-                            <span
-                              key={tag}
-                              className="rounded-full bg-teal-navy px-2.5 py-0.5 text-[11px] font-medium text-primary-foreground capitalize"
-                            >
-                              {tag}
-                            </span>
-                          ))}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">Description</dt>
-                        <dd className="mt-0.5 italic text-foreground">
-                          {form.description || "Not provided"}
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
-
-                  {/* Section 3: Verification Details */}
-                  <div className="rounded-2xl border border-border/80 bg-cream/30 p-5">
-                    <div className="flex items-center justify-between border-b border-border/60 pb-3">
-                      <h2 className="font-serif text-base font-semibold text-teal-navy">
-                        3. Verification
-                      </h2>
-                      <button
-                        type="button"
-                        onClick={() => setCurrentStep(3)}
-                        className="text-xs font-semibold text-primary underline-offset-2 hover:underline cursor-pointer"
-                      >
-                        Edit
-                      </button>
-                    </div>
-                    <dl className="mt-3 space-y-2.5 text-xs">
-                      <div>
-                        <dt className="text-muted-foreground">License</dt>
-                        <dd className="font-medium text-foreground">
-                          {form.licenseNumber
-                            ? `${form.licenseType}: ${form.licenseNumber}`
-                            : "Not provided"}
-                        </dd>
-                      </div>
-                      {form.gstNumber && (
-                        <div>
-                          <dt className="text-muted-foreground">GSTIN</dt>
-                          <dd className="font-medium text-foreground">{form.gstNumber}</dd>
-                        </div>
-                      )}
-                      <div>
-                        <dt className="text-muted-foreground">Attached Document</dt>
-                        <dd className="font-medium text-foreground">
-                          {form.licenseDocName || "Not provided"}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">Website / Instagram link</dt>
-                        <dd className="break-all font-medium text-foreground">
-                          {form.socialLink.trim() ? (
-                            <a
-                              href={form.socialLink}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-primary underline"
-                            >
-                              {form.socialLink}
-                            </a>
+                          {form.interestTags.length > 0 ? (
+                            form.interestTags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="rounded-full bg-teal-navy px-2.5 py-0.5 text-[11px] font-medium capitalize text-primary-foreground"
+                              >
+                                {tag}
+                              </span>
+                            ))
                           ) : (
-                            <span className="text-muted-foreground">Not provided</span>
+                            <MissingChip />
+                          )}
+                        </dd>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <dt className="text-muted-foreground">Full Address</dt>
+                        <dd className="mt-0.5 font-medium text-foreground">
+                          <ReviewValue value={form.address} />
+                        </dd>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <dt className="text-muted-foreground">GPS Coordinates</dt>
+                        <dd className="mt-0.5 font-mono text-foreground">
+                          {form.location ? (
+                            `${form.location.lat}, ${form.location.lng}${
+                              form.location.accuracy
+                                ? ` (±${form.location.accuracy} m)`
+                                : ""
+                            }`
+                          ) : (
+                            <MissingChip />
                           )}
                         </dd>
                       </div>
                     </dl>
-                  </div>
+                  </section>
 
-                  {/* Confirmation Checkbox */}
-                  <div className="pt-2">
+                  <section className="rounded-3xl border border-border/80 bg-card p-6 shadow-xs sm:p-7 space-y-4">
+                    <div className="flex items-center justify-between border-b border-border/60 pb-3">
+                      <h2 className="font-serif text-lg font-semibold text-teal-navy">
+                        2. Owner &amp; Tax Verification
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setCurrentStep(2)}
+                        className="text-xs font-semibold text-primary hover:underline cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                    <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                      <div>
+                        <dt className="text-muted-foreground">Owner</dt>
+                        <dd className="mt-0.5 font-semibold text-foreground">
+                          <ReviewValue value={form.ownerName} />
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted-foreground">Phone Number</dt>
+                        <dd className="mt-0.5 font-medium text-foreground">
+                          <ReviewValue value={form.phone} />
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted-foreground">Email ID</dt>
+                        <dd className="mt-0.5 font-medium text-foreground">
+                          <ReviewValue value={form.contactEmail} />
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted-foreground">Website / Social Link</dt>
+                        <dd className="mt-0.5 break-all font-medium text-foreground">
+                          <ReviewValue value={form.websiteLink} />
+                        </dd>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <dt className="text-muted-foreground">GSTIN Status</dt>
+                        <dd className="mt-0.5 font-medium text-foreground">
+                          {form.noGstin ? (
+                            "Small home business (No GSTIN)"
+                          ) : isValidGstFormat(form.gstNumber) ? (
+                            `${form.gstNumber} • ${decodedGstForReview?.stateName} (${
+                              form.gstDetails?.isTestRecord
+                                ? "Test record"
+                                : form.gstDetails?.source === "live"
+                                ? "Verified with GST records"
+                                : "Format verified"
+                            })`
+                          ) : form.gstNumber ? (
+                            form.gstNumber
+                          ) : (
+                            <MissingChip />
+                          )}
+                        </dd>
+                      </div>
+                    </dl>
+                  </section>
+
+                  <section className="rounded-3xl border border-border/80 bg-card p-6 shadow-xs sm:p-7 space-y-4">
+                    <div className="flex items-center justify-between border-b border-border/60 pb-3">
+                      <h2 className="font-serif text-lg font-semibold text-teal-navy">
+                        3. Shop Photos ({form.photos.length})
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setCurrentStep(3)}
+                        className="text-xs font-semibold text-primary hover:underline cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                    {form.photos.length > 0 ? (
+                      <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-6">
+                        {form.photos.map((src, idx) => (
+                          <div
+                            key={`rev-${idx}`}
+                            className="aspect-square overflow-hidden rounded-xl border border-border/70 bg-cream"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={src}
+                              alt={`Shop preview ${idx + 1}`}
+                              className="h-full w-full object-cover"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between rounded-2xl border border-dashed border-amber/60 bg-amber/10 px-4 py-3 text-xs text-teal-navy">
+                        <span>No shop photos uploaded yet.</span>
+                        <MissingChip />
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Final confirmation checkbox */}
+                  <div className="rounded-3xl border border-border/80 bg-card p-5 shadow-xs">
                     <label
                       htmlFor={confirmedCheckboxId}
-                      className="flex items-start gap-3 rounded-2xl border border-border bg-card p-4 transition-colors hover:bg-cream/40 cursor-pointer"
+                      className="flex items-start gap-3 cursor-pointer"
                     >
                       <input
                         id={confirmedCheckboxId}
                         type="checkbox"
                         checked={form.confirmed}
-                        onChange={(e) => updateForm("confirmed", e.target.checked)}
+                        onChange={(e) =>
+                          updateForm("confirmed", e.target.checked)
+                        }
                         className="mt-0.5 size-4 rounded text-primary focus:ring-primary cursor-pointer"
                       />
-                      <span className="text-xs font-medium text-foreground leading-normal">
-                        I confirm these details are correct
+                      <span className="text-xs font-semibold text-teal-navy">
+                        I confirm these details and photos belong to my business and are accurate.
                       </span>
                     </label>
-                    {errors.confirmed && (
-                      <p role="alert" className="px-4 pt-1.5 text-xs text-destructive">
-                        {errors.confirmed}
+                    {fieldNotices.confirmed && (
+                      <p
+                        role={isDemoMode ? undefined : "alert"}
+                        className={`pt-2 text-xs ${
+                          isDemoMode ? "font-medium text-teal-navy/85" : "text-destructive"
+                        }`}
+                      >
+                        {isDemoMode
+                          ? `Required in live mode: ${fieldNotices.confirmed}`
+                          : fieldNotices.confirmed}
                       </p>
                     )}
-                  </div>
 
-                  {/* Checking Listing Status */}
-                  {isSubmitting && (
-                    <div
-                      role="status"
-                      className="flex items-center gap-3 rounded-2xl border border-teal-navy/25 bg-teal-navy/5 p-4 text-xs font-semibold text-teal-navy"
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        className="size-4 shrink-0 stroke-current fill-none stroke-2 animate-spin"
-                        aria-hidden="true"
+                    {isSubmitting && (
+                      <div
+                        role="status"
+                        className="mt-4 flex items-center gap-3 rounded-2xl border border-teal-navy/25 bg-teal-navy/5 p-3.5 text-xs font-semibold text-teal-navy"
                       >
-                        <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-                      </svg>
-                      <div>
-                        <p>Checking your listing...</p>
-                        <p className="mt-0.5 font-normal text-teal-navy/80">
-                          This can take up to 30 seconds.
-                        </p>
+                        <svg
+                          viewBox="0 0 24 24"
+                          className="size-4 shrink-0 stroke-current fill-none stroke-2 animate-spin"
+                          aria-hidden="true"
+                        >
+                          <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                        </svg>
+                        <span>
+                          Checking your listing and computing trust score… (up to 30 seconds)
+                        </span>
                       </div>
-                    </div>
-                  )}
+                    )}
 
-                  {/* Submission Error Alert */}
-                  {submitError && (
-                    <div
-                      role="alert"
-                      className="rounded-2xl border border-destructive/40 bg-destructive/10 p-4 text-xs font-semibold text-destructive"
-                    >
-                      {submitError}
-                    </div>
-                  )}
+                    {submitError && (
+                      <div
+                        role="alert"
+                        className="mt-4 rounded-2xl border border-destructive/40 bg-destructive/10 p-3.5 text-xs font-semibold text-destructive"
+                      >
+                        {submitError}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* Navigation Buttons */}
-            <div className="mt-8 flex items-center justify-between border-t border-border/60 pt-6">
-              {currentStep > 1 ? (
+              {/* Bottom Navigation Bar (Screenshot-inspired: Previous, centered dots + Page X of 4, Next/Submit) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-border/80 bg-card px-5 py-4 shadow-xs">
                 <button
                   type="button"
-                  onClick={handleBack}
-                  className="flex items-center gap-1.5 rounded-full border border-border px-5 py-2.5 text-xs font-semibold text-teal-navy transition-colors hover:bg-secondary cursor-pointer"
+                  disabled={currentStep === 1}
+                  onClick={handlePrevious}
+                  className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border px-5 text-xs font-semibold transition-colors ${
+                    currentStep === 1
+                      ? "opacity-40 cursor-not-allowed text-muted-foreground"
+                      : "text-teal-navy hover:bg-secondary cursor-pointer"
+                  }`}
                 >
                   <svg
                     viewBox="0 0 24 24"
-                    className="size-4 stroke-current fill-none stroke-[2] stroke-linecap-round stroke-linejoin-round"
+                    className="size-4 stroke-current fill-none stroke-2"
+                    aria-hidden="true"
                   >
                     <path d="m15 18-6-6 6-6" />
                   </svg>
-                  <span>Back</span>
+                  <span>Previous</span>
                 </button>
-              ) : (
-                <div />
-              )}
 
-              {currentStep < 4 ? (
-                <button
-                  type="button"
-                  onClick={handleNext}
-                  className="flex items-center gap-1.5 rounded-full bg-primary px-6 py-2.5 text-xs font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 cursor-pointer"
-                >
-                  <span>Next</span>
-                  <svg
-                    viewBox="0 0 24 24"
-                    className="size-4 stroke-current fill-none stroke-[2] stroke-linecap-round stroke-linejoin-round"
-                  >
-                    <path d="m9 18 6-6-6-6" />
-                  </svg>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={handleFinalSubmit}
-                  className="flex items-center gap-1.5 rounded-full bg-primary px-7 py-2.5 text-xs font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                >
-                  <span>
-                    {isSubmitting
-                      ? "Checking your listing..."
-                      : isEditMode
-                      ? "Resubmit Listing"
-                      : "Submit Listing"}
+                <div className="flex flex-col items-center gap-1">
+                  <div className="flex items-center gap-1.5">
+                    {STEPS.map((s) => (
+                      <span
+                        key={s.number}
+                        className={`h-2 rounded-full transition-all ${
+                          s.number === currentStep
+                            ? "w-5 bg-primary"
+                            : s.number < currentStep
+                            ? "w-2 bg-emerald-600"
+                            : "w-2 bg-border"
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                    Page {currentStep} of 4
                   </span>
-                  <svg
-                    viewBox="0 0 24 24"
-                    className="size-4 stroke-current fill-none stroke-[2] stroke-linecap-round stroke-linejoin-round"
+                </div>
+
+                {currentStep < 4 ? (
+                  <button
+                    type="button"
+                    onClick={handleNext}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-teal-navy px-6 text-xs font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 cursor-pointer"
                   >
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
-                </button>
-              )}
+                    <span>Next</span>
+                    <svg
+                      viewBox="0 0 24 24"
+                      className="size-4 stroke-current fill-none stroke-2"
+                      aria-hidden="true"
+                    >
+                      <path d="m9 18 6-6-6-6" />
+                    </svg>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => void handleFinalSubmit()}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-primary px-6 text-xs font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    <span>
+                      {isSubmitting
+                        ? "Checking…"
+                        : isEditMode
+                        ? "Resubmit Listing"
+                        : "Submit Listing"}
+                    </span>
+                    <svg
+                      viewBox="0 0 24 24"
+                      className="size-4 stroke-current fill-none stroke-2"
+                      aria-hidden="true"
+                    >
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                  </button>
+                )}
+              </div>
             </div>
-          </section>
+          </div>
         </div>
       </main>
     </div>

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import type { GstinRegistrationStatus } from "@/lib/businessTypes";
 import { AUTO_VERIFY_THRESHOLD, calculateTrustScore } from "@/lib/trustScore";
 import {
   fetchBusinessById,
@@ -13,6 +14,9 @@ type VerifyBusinessRequest = {
   ownerName?: string;
   phone?: string;
   area?: string;
+  city?: string;
+  shopState?: string;
+  operatingHours?: string;
   address?: string;
   category?: string;
   priceRange?: string;
@@ -22,6 +26,11 @@ type VerifyBusinessRequest = {
   licenseNumber?: string;
   licenseDocName?: string;
   gstNumber?: string;
+  noGstin?: boolean;
+  gstStatus?: GstinRegistrationStatus;
+  gstLookupSource?: "live" | "offline" | "demo";
+  hasGps?: boolean;
+  photoCount?: number;
   link?: string;
 };
 
@@ -103,6 +112,9 @@ async function persistVerificationToSupabase(
       phone: (body.phone ?? existing?.phone ?? "").trim(),
       category: (body.category ?? existing?.category ?? "").trim(),
       area: (body.area ?? existing?.area ?? "").trim(),
+      city: body.city?.trim() || existing?.city || existing?.place,
+      shopState: body.shopState?.trim() || existing?.state,
+      operatingHours: body.operatingHours?.trim() || existing?.operatingHours,
       address: (body.address ?? existing?.address ?? "").trim(),
       priceRange: (body.priceRange ?? existing?.priceRange ?? "").trim(),
       interestTags: body.interestTags ?? existing?.interestTags ?? [],
@@ -115,6 +127,11 @@ async function persistVerificationToSupabase(
       ).trim(),
       licenseDocName: body.licenseDocName ?? existing?.licenseDocName,
       gstNumber: (body.gstNumber ?? existing?.gstNumber ?? "").trim() || undefined,
+      noGstin: body.noGstin ?? existing?.noGstin,
+      gstStatus: body.gstStatus ?? existing?.gstDetails?.status,
+      gstLookupSource: body.gstLookupSource ?? existing?.gstDetails?.source,
+      hasGps: body.hasGps ?? Boolean(existing?.location),
+      photoCount: body.photoCount ?? existing?.photos?.length ?? 0,
       onlineFound: checkResult.onlineFound,
       linkMentionsBusiness: checkResult.linkMentionsBusiness,
     });

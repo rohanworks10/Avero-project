@@ -3,6 +3,14 @@
  */
 
 /**
+ * Validates a standard email address.
+ */
+export function isValidEmail(value: string): boolean {
+  if (!value || typeof value !== "string") return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+/**
  * Validates an FSSAI Food Safety license number.
  * Must be exactly 14 numeric digits.
  */
